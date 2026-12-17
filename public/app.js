@@ -24,6 +24,7 @@ const state = {
   procCache: [],
   procTimer: null,
   kiloTimer: null,
+  monitoringTimer: null,
   kiloSig: '',
   procSort: 'cpu',
   actionsWired: false,
@@ -242,6 +243,7 @@ function connectWS() {
   ws.onopen = () => {
     state.wsBackoff = 1000;
     setConnStatus('connected', 'Temps réel');
+    stopMonitoringPoll();
   };
   ws.onmessage = (ev) => {
     let msg;
@@ -256,6 +258,7 @@ function connectWS() {
       return;
     }
     setConnStatus('offline', 'Reconnexion…');
+    startMonitoringPoll();
     scheduleReconnect();
   };
   ws.onerror = () => { try { ws.close(); } catch (e) { /* ignore */ } };
@@ -449,6 +452,13 @@ function startProcTimer() {
 function stopProcTimer() {
   if (state.procTimer) { clearInterval(state.procTimer); state.procTimer = null; }
 }
+function startMonitoringPoll() {
+  stopMonitoringPoll();
+  state.monitoringTimer = setInterval(() => { fetchMonitoringOnce(); }, 3000);
+}
+function stopMonitoringPoll() {
+  if (state.monitoringTimer) { clearInterval(state.monitoringTimer); state.monitoringTimer = null; }
+}
 async function loadProcesses(silent) {
   const tbody = $('#procBody');
   try {
@@ -543,7 +553,13 @@ function switchTab(name) {
   else stopKiloTimer();
   if (name === 'media') { loadMedia(); startMediaPoll(); }
   else stopMediaPoll();
-  if (name === 'monitoring') { fetchMonitoringOnce(); ensureCharts(); }
+  if (name === 'monitoring') { 
+    fetchMonitoringOnce(); 
+    ensureCharts();
+    if (!state.ws) startMonitoringPoll();
+    else stopMonitoringPoll();
+  }
+  else stopMonitoringPoll();
   window.scrollTo({ top: 0 });
 }
 $$('.tab').forEach(tab => tab.addEventListener('click', () => switchTab(tab.dataset.tab)));

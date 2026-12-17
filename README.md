@@ -2,6 +2,23 @@
 
 Dashboard de monitoring et de contrôle de PC Windows, accessible depuis un iPhone (ou tout appareil) via le réseau local en Safari. Conçu pour être ajouté à l'écran d'accueil (PWA, plein écran).
 
+> ## Installation rapide (sans ligne de commande)
+>
+> 1. Installez **Node.js LTS** : https://nodejs.org (bouton « Windows Installer »). Redémarrez si besoin.
+> 2. Téléchargez/extrayez le code dans un dossier, par exemple `C:\pc-dashboard`.
+> 3. Dans ce dossier, **double-cliquez sur `setup.ps1`** (Windows peut demander l'autorisation : clic droit → « Exécuter avec PowerShell »).
+> 4. Le script installe les dépendances, crée `.env` avec un **PIN aléatoire** et vous l'affiche.
+> 5. Lancez le serveur avec `npm start`, ouvrez l'URL (ou le QR code) sur votre téléphone et saisissez le PIN.
+>
+> C'est tout. Vous serez connecté et le monitoring démarre. Pour changer le PIN ou le port, modifiez `.env` (enregistrez) : le serveur prend le nouveau PIN sans redémarrage (sauf port, qui nécessite un redémarrage).
+
+**Si vous préférez la ligne de commande** (voir plus bas), ou si `setup.ps1` ne se lance pas (politique Windows), utilisez :
+```bash
+npm install
+# copie .env.example -> .env et changez PIN=
+npm start
+```
+
 ## Nouveautés v2
 
 - **PIN modifiable à chaud** : changez `PIN=` dans `.env`, le nouveau PIN est pris en compte **sans redémarrer le serveur** (les sessions ouvertes sont invalidées, il suffit de se reconnecter). Plus jamais d'écran vide après un changement de PIN : si la session stockée dans le navigateur n'est plus valide, l'app revient automatiquement à l'écran de connexion avec un message clair.
@@ -23,9 +40,26 @@ Dashboard de monitoring et de contrôle de PC Windows, accessible depuis un iPho
 
 ## Installation
 
+### La plus simple (Windows, recommandée)
+
+1. Installez **Node.js LTS** (https://nodejs.org).
+2. Placez le code dans un dossier (ex. `C:\pc-dashboard`).
+3. Double-cliquez sur **`setup.ps1`** (si Windows bloque, clic droit → « Exécuter avec PowerShell »).
+4. Le script : installe les dépendances (`npm install`), crée `.env` depuis `.env.example` avec un **PIN aléatoire** et l'affiche.
+5. Lancez `npm start` (ou double-cliquez sur `start.ps1`).
+
+Le serveur affiche les URL locales + un **QR code**. Flashez-le avec l'iPhone, saisissez le PIN.
+
+### La ligne de commande (si `setup.ps1` ne se lance pas)
+
 ```bash
 npm install
+# Copie .env.example vers .env, puis changez PIN= (par défaut 1234)
+# ou : renommez .env.example en .env et mettez un PIN
+npm start
 ```
+
+Le serveur lie `0.0.0.0` : joignable sur le LAN. Ne l'exposez pas sur Internet.
 
 ## Configuration
 
@@ -38,13 +72,22 @@ PIN=1234
 SESSION_SECRET=<longue chaîne aléatoire>
 ```
 
-**Changer le PIN** : modifiez la ligne `PIN=` dans `.env` et enregistrez. Le serveur détecte le changement et l'applique aussitôt (les connexions ouvertes sont fermées : reconnectez-vous avec le nouveau PIN). Aucune autre action n'est requise.
+**Changer le PIN** : modifiez la ligne `PIN=` dans `.env` et enregistrez. Le serveur détecte le changement et l'applique aussitôt (les connexions ouvertes sont fermées : reconnectez-vous avec le nouveau PIN). Aucune autre action n'est requise pour le PIN. Le **port** (`PORT=`) et le chemin des projets (`projects`) nécessitent un redémarrage pour être pris en compte.
 
 **IMPORTANT** : changez le PIN par défaut (`1234`) avant d'utiliser le dashboard sur votre réseau. Le serveur vous avertit au démarrage si le PIN par défaut est toujours actif.
 
 2. Adapter `config.json` si besoin :
    - `apps` : liste des applications lançables depuis le dashboard
-   - `protectedProcesses` : processus impossibles à fermer depuis le dashboard (ajoutés à la liste système de base)
+   - `protectedProcesses` : processus impossibles à fermer depuis le dashboard (ajoutés à la liste par défaut)
+   - `projects` : projets pilotes depuis le dashboard (chemin + commandes start/test/check). Sélecteur dans l'onglet Agents IA.
+   - `theme` : couleurs (accent, danger, green, orange, bg, card, border, muted, fg) appliquées automatiquement
+   - `ui` : onglets (`enabled`, `label`) et cartes visibles (`cards`), nom de marque
+
+3. Agents IA : le sélecteur fonctionne avec **Kilo** local. Pour **Claude** / **Cline** / **Personnalisé**, définissez les clés dans `.env` :
+   - Claude : `CLAUDE_API_KEY=...`
+   - Cline : `CLINE_API_KEY=...`
+   - Personnalisé : `CUSTOM_AGENT_URL=...` et `CUSTOM_AGENT_KEY=...`
+   (L'intégration complète de ces flux API n'est pas encore implémentée ; ils renverront une erreur claire sans clé / non implémenté.)
 
 ## Lancement
 
@@ -52,14 +95,9 @@ SESSION_SECRET=<longue chaîne aléatoire>
 npm start
 ```
 
+ou, sans ligne de commande : double-cliquez sur **`start.ps1`** (démarre en arrière-plan, logs dans `logs/`).
+
 Au démarrage, le terminal affiche les URL locales (IP détectée automatiquement), un QR code à flasher avec l'iPhone, et l'état du PIN (depuis `.env` ou la valeur par défaut).
-
-Le serveur peut aussi être lancé en arrière-plan, avec journaux dans `logs/` :
-
-```powershell
-New-Item -ItemType Directory -Path logs -Force
-Start-Process node -ArgumentList 'server/index.js' -WorkingDirectory 'F:\pc-dashboard' -WindowStyle Hidden -RedirectStandardOutput 'F:\pc-dashboard\logs\server-out.log' -RedirectStandardError 'F:\pc-dashboard\logs\server-err.log'
-```
 
 ## Se connecter depuis l'iPhone
 
@@ -118,12 +156,14 @@ Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -Comm
 ## Structure
 
 ```
+setup.ps1          installation automatique (deps + .env avec PIN aléatoire)
+start.ps1          lance le serveur (arrière-plan ou -foreground)
 server/        index.js (Express + WebSocket + API), metrics-worker.ps1 (compteurs temps réel), volume.ps1 (CoreAudio), media.ps1 (touches média SendInput)
 public/        index.html, style.css, app.js, sw.js, manifest.json, icon-192.png, icon-512.png
 test/          smoke.js (tests bout-en-bout : npm test)
-.env           configuration (PIN, port...) — le PIN y est rechargeable à chaud
+.env           configuration (PIN, port, clés API) — le PIN y est rechargeable à chaud
 .env.example   exemple de configuration
-config.json    applications et processus protégés
+config.json    apps, projets, thème, UI, processus protégés
 logs/          journaux du serveur en arrière-plan (optionnel)
 package.json   dépendances et scripts
 README.md      ce fichier

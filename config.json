@@ -42,14 +42,6 @@
       "testCmd": "npm test",
       "checkCmd": "npm run check",
       "default": true
-    },
-    {
-      "id": "mon-projet",
-      "name": "Mon autre projet",
-      "path": "C:\\projets\\mon-projet",
-      "startCmd": "npm start",
-      "testCmd": "npm test",
-      "checkCmd": "npm run check"
     }
   ],
   "theme": {
