@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0b0f14">
+<meta name="description" content="PC Dashboard — monitoring et contrôle de votre PC Windows depuis le mobile, en réseau local.">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="PC Dashboard">
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="icon" type="image/png" href="/icon-192.png">
+<title>PC Dashboard</title>
+<script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<!-- ===== Connexion ===== -->
+<div id="login" class="screen">
+  <div class="login-wrap">
+    <div class="logo" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/><path d="M6 10l3-3 3 3 3-3 3 3" opacity=".7"/></svg>
+    </div>
+    <h1>PC Dashboard</h1>
+    <p class="login-sub">Monitoring et contrôle de votre PC,<br>directement depuis votre mobile.</p>
+    <form id="loginForm" autocomplete="off">
+      <label class="sr-only" for="pinInput">Code PIN</label>
+      <input type="password" id="pinInput" placeholder="Code PIN" maxlength="24"
+             inputmode="numeric" autocomplete="current-password" enterkeyhint="go" required>
+      <div id="loginError" class="error" role="alert" aria-live="polite"></div>
+      <div id="loginNotice" class="notice hidden" role="status"></div>
+      <button type="submit" id="loginBtn" class="primary big">Se connecter</button>
+    </form>
+    <p class="login-hint">Le PIN est défini dans le fichier <code>.env</code> sur le PC.<br>Vous pouvez le modifier à tout moment : il est pris en compte sans redémarrer le serveur.</p>
+  </div>
+</div>
+
+<!-- ===== Application ===== -->
+<div id="app" class="screen hidden">
+  <header class="app-header">
+    <div class="header-left">
+      <span class="brand">PC Dashboard</span>
+      <span id="connStatus" class="conn-pill" title="État de la connexion temps réel"><span class="dot"></span><span id="connText">Connexion…</span></span>
+    </div>
+    <div class="header-right">
+      <span id="hostChip" class="chip mono"></span>
+      <button id="logoutBtn" class="ghost">Déconnexion</button>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="Sections">
+    <button class="tab active" data-tab="monitoring" role="tab" aria-selected="true">Monitoring</button>
+    <button class="tab" data-tab="processes" role="tab" aria-selected="false">Processus</button>
+    <button class="tab" data-tab="media" role="tab" aria-selected="false">Média</button>
+    <button class="tab" data-tab="kilo" role="tab" aria-selected="false">Kilo</button>
+    <button class="tab" data-tab="actions" role="tab" aria-selected="false">Actions</button>
+  </nav>
+
+  <main>
+    <!-- ===== Monitoring ===== -->
+    <section id="tab-monitoring" class="tab-panel">
+      <div class="grid grid-2">
+        <div class="card stat">
+          <div class="stat-label">CPU</div>
+          <div class="stat-value" id="cpuValue">— %</div>
+          <div class="bar"><i id="cpuBar"></i></div>
+          <div class="stat-sub" id="cpuSub">Chargement…</div>
+          <div class="stat-sub" id="cpuTemp">Temp : n/d</div>
+        </div>
+        <div class="card stat">
+          <div class="stat-label">RAM</div>
+          <div class="stat-value" id="ramValue">— / —</div>
+          <div class="bar ram"><i id="ramBar"></i></div>
+          <div class="stat-sub" id="ramSub">— % utilisée</div>
+          <div class="stat-sub" id="uptimeSub">PC : …</div>
+        </div>
+        <div class="card stat">
+          <div class="stat-label">GPU</div>
+          <div class="stat-value" id="gpuValue">— %</div>
+          <div class="bar gpu"><i id="gpuBar"></i></div>
+          <div class="stat-sub" id="gpuModel">Détection…</div>
+          <div class="stat-sub" id="gpuSub">VRAM : — · Temp : n/d</div>
+        </div>
+        <div class="card stat">
+          <div class="stat-label">Réseau</div>
+          <div class="stat-value small">
+            <span class="net-down">↓ <span id="netDown">—</span></span>
+            <span class="net-up">↑ <span id="netUp">—</span></span>
+          </div>
+          <div class="stat-sub" id="netSub">Réception / Envoi</div>
+          <div class="stat-sub" id="netIfaceSub">Interfaces : —</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Historique (60 dernières mesures)</h2>
+        <div id="chartsUnavailable" class="notice hidden">Graphiques indisponibles (bibliothèque Chart.js non chargée — vérifiez la connexion réseau du mobile). Les valeurs ci-dessus restent actives.</div>
+        <div class="chart-block">
+          <div class="chart-head"><span>CPU %</span></div>
+          <div class="chart-wrap"><canvas id="cpuChart" aria-label="Graphique CPU"></canvas></div>
+        </div>
+        <div class="chart-block">
+          <div class="chart-head"><span>RAM %</span></div>
+          <div class="chart-wrap"><canvas id="ramChart" aria-label="Graphique RAM"></canvas></div>
+        </div>
+        <div class="chart-block">
+          <div class="chart-head"><span class="net-down">↓ Réception</span><span class="net-up">↑ Envoi</span></div>
+          <div class="chart-wrap"><canvas id="netChart" aria-label="Graphique réseau"></canvas></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Disques</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Disque</th><th class="hide-sm">Type</th><th>Utilisation</th><th>Libre</th></tr></thead>
+            <tbody id="disksBody"><tr><td colspan="4" class="muted">Chargement…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Interfaces réseau</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Interface</th><th>Réception</th><th>Envoi</th></tr></thead>
+            <tbody id="netBody"><tr><td colspan="3" class="muted">Chargement…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== Processus ===== -->
+    <section id="tab-processes" class="tab-panel hidden">
+      <div class="card">
+        <div class="proc-toolbar">
+          <input type="search" id="procSearch" placeholder="Rechercher un processus…" aria-label="Rechercher un processus" enterkeyhint="search">
+          <button id="procRefresh" class="ghost" title="Actualiser">↻ Actualiser</button>
+        </div>
+        <div class="chip-row" id="procSort" role="group" aria-label="Tri">
+          <button class="sort-chip active" data-sort="cpu">CPU</button>
+          <button class="sort-chip" data-sort="memBytes">RAM</button>
+          <button class="sort-chip" data-sort="name">Nom</button>
+          <span id="procCount" class="muted small-text"></span>
+        </div>
+        <div id="procError" class="notice hidden"></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Nom</th><th>CPU</th><th>RAM</th><th class="hide-sm">Instances</th><th>Action</th></tr></thead>
+            <tbody id="procBody"><tr><td colspan="5" class="muted">Chargement…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== Média ===== -->
+    <section id="tab-media" class="tab-panel hidden">
+      <div class="card media-card">
+        <div class="media-nowplaying">
+          <img class="media-artwork" id="mediaArtwork" src="" alt="" style="display:none;">
+          <div class="media-icon" aria-hidden="true" id="mediaPlayPauseIcon">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4l13 8-13 8z"/></svg>
+          </div>
+          <div class="media-title" id="mediaTitle">Contrôle média Windows</div>
+          <div class="media-artist" id="mediaArtist">Lecture, suivant/précédent et volume système</div>
+        </div>
+        <div class="media-controls">
+          <button class="media-btn" data-action="prev" aria-label="Piste précédente">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg>
+          </button>
+          <button class="media-btn primary" id="mediaPlayPauseBtn" data-action="playpause" aria-label="Lecture / Pause">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4l13 8-13 8z"/></svg>
+          </button>
+          <button class="media-btn" data-action="next" aria-label="Piste suivante">
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg>
+          </button>
+        </div>
+        <div class="volume-row">
+          <div class="volume-head">
+            <label for="volumeSlider">Volume système</label>
+            <span id="volumeLabel" class="mono">— %</span>
+          </div>
+          <input type="range" id="volumeSlider" min="0" max="100" step="1" value="50" aria-label="Volume système">
+          <button id="volumeMute" class="ghost">Couper le son</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== Kilo distant ===== -->
+    <section id="tab-kilo" class="tab-panel hidden">
+    <div class="card">
+      <h2 class="card-title">Agent IA</h2>
+      <div class="chip-row" id="agentSelect" role="group" aria-label="Choix de l'agent IA">
+        <button class="sort-chip active" data-agent="kilo">Kilo (local)</button>
+        <button class="sort-chip" data-agent="claude">Claude (API)</button>
+        <button class="sort-chip" data-agent="cline">Cline (VS Code)</button>
+        <button class="sort-chip" data-agent="custom">Personnalisé</button>
+      </div>
+      <div id="agentSettings" class="muted small-text">Agent sélectionné : Kilo (local)</div>
+      <textarea id="kiloPrompt" rows="4" maxlength="8000" placeholder="Ex. : Vérifie que le projet fonctionne et corrige les erreurs…" aria-label="Prompt pour l'agent IA"></textarea>
+      <label class="check-row">
+        <input type="checkbox" id="kiloContinue" checked>
+        <span>Continuer la conversation précédente <span class="muted small-text">(sinon : nouvelle session)</span></span>
+      </label>
+      <label class="check-row">
+        <input type="checkbox" id="kiloAuto" checked>
+        <span>Auto-approuver les permissions <span class="muted small-text">(l'agent peut modifier des fichiers et lancer des commandes sans demander)</span></span>
+      </label>
+      <button id="kiloSendBtn" class="primary big">Envoyer à l'agent</button>
+    </div>
+
+    <div class="card">
+      <h2 class="card-title">Commande shell (PowerShell)</h2>
+      <div class="chip-row" style="margin-bottom: 10px;">
+        <label style="font-size:11px;color:var(--muted);white-space:nowrap;">Projet :</label>
+        <select id="projectSelect" aria-label="Projet cible" style="min-height:36px;padding:0 12px;border-radius:10px;border:1px solid var(--border);background:var(--card);color:var(--fg);font-size:13px;flex:1;"></select>
+      </div>
+      <div class="chip-row">
+        <button class="sort-chip kilo-chip" data-cmd="npm start">npm start</button>
+        <button class="sort-chip kilo-chip" data-cmd="npm test">npm test</button>
+        <button class="sort-chip kilo-chip" data-cmd="npm run check">npm run check</button>
+        <button class="sort-chip kilo-chip" data-cmd="git status">git status</button>
+        <button class="sort-chip kilo-chip" data-cmd="taskkill /F /IM node.exe; cd F:\pc-dashboard; npm start">Redémarrer Dashboard</button>
+        <button class="sort-chip kilo-chip" data-cmd="taskkill /F /IM node.exe">Arrêter le Dashboard</button>
+      </div>
+      <input type="text" id="kiloCmdInput" placeholder="Commande libre, ex. : npm run dev" maxlength="4000" aria-label="Commande shell libre" enterkeyhint="go">
+      <div class="cmd-row">
+        <select id="kiloCmdTimeout" aria-label="Délai maximal de la commande">
+          <option value="120">2 min max</option>
+          <option value="300" selected>5 min max</option>
+          <option value="1800">30 min max</option>
+          <option value="0">Sans limite</option>
+        </select>
+        <button id="kiloCmdBtn" class="danger-btn">Exécuter</button>
+      </div>
+      <p class="muted small-text">Accès complet au PC (protégé par le PIN, réseau local uniquement). Les commandes prédéfinies partent sans confirmation ; une commande libre demande confirmation. « Redémarrer Dashboard » arrête l'instance courante (tous les processus node) puis relance <code>npm start</code> ; « Arrêter le Dashboard » arrête le serveur (tous les processus node).</p>
+    </div>
+
+      <div class="card">
+        <h2 class="card-title">Tâches</h2>
+        <div id="kiloJobsEmpty" class="muted small-text">Aucune tâche pour le moment.</div>
+        <div id="kiloJobs"></div>
+      </div>
+    </section>
+
+    <!-- ===== Actions ===== -->
+    <section id="tab-actions" class="tab-panel hidden">
+      <div class="card">
+        <h2 class="card-title">Alimentation</h2>
+        <div class="actions-grid">
+          <button class="action-btn" data-action="lock">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+            Verrouiller
+          </button>
+          <button class="action-btn" data-action="sleep">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10z"/></svg>
+            Mettre en veille
+          </button>
+          <button class="action-btn danger" data-action="shutdown">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v8"/><path d="M6.3 6.5a8 8 0 1 0 11.4 0"/></svg>
+            Éteindre
+          </button>
+          <button class="action-btn danger" data-action="restart">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 3v4h-4"/></svg>
+            Redémarrer
+          </button>
+          <button class="action-btn col-full" data-action="abort">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/></svg>
+            Annuler l'arrêt programmé
+          </button>
+        </div>
+        <p class="muted small-text">Éteindre / redémarrer se font avec un délai de 30 secondes (« Annuler l'arrêt programmé » permet d'interrompre).</p>
+      </div>
+      <div class="card">
+        <h2 class="card-title">Applications</h2>
+        <div id="appsGrid" class="apps-grid"><span class="muted">Chargement…</span></div>
+        <p class="muted small-text">Liste définie dans <code>config.json</code> sur le PC.</p>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- ===== Modale de confirmation ===== -->
+<div id="modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+  <div class="modal-card">
+    <h3 id="modalTitle">Confirmer</h3>
+    <p id="modalMessage"></p>
+    <div class="modal-actions">
+      <button id="modalCancel" class="ghost">Annuler</button>
+      <button id="modalConfirm" class="primary">Confirmer</button>
+    </div>
+  </div>
+</div>
+
+<div id="toasts" aria-live="polite"></div>
+<noscript><div class="fatal">JavaScript est requis pour utiliser PC Dashboard.</div></noscript>
+
+<script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,81 @@
+{
+  "apps": [
+    {
+      "name": "Bloc-notes",
+      "command": "notepad.exe"
+    },
+    {
+      "name": "Calculatrice",
+      "command": "calc.exe"
+    },
+    {
+      "name": "Explorateur",
+      "command": "explorer.exe"
+    },
+    {
+      "name": "Gestionnaire des tâches",
+      "command": "taskmgr.exe"
+    },
+    {
+      "name": "brave",
+      "command": "brave.exe"
+    }
+  ],
+  "protectedProcesses": [
+    "System",
+    "csrss.exe",
+    "winlogon.exe",
+    "explorer.exe",
+    "services.exe",
+    "lsass.exe",
+    "smss.exe",
+    "spoolsv.exe",
+    "dwm.exe",
+    "svchost.exe"
+  ],
+  "projects": [
+    {
+      "id": "pc-dashboard",
+      "name": "PC Dashboard",
+      "path": "F:\\pc-dashboard",
+      "startCmd": "npm start",
+      "testCmd": "npm test",
+      "checkCmd": "npm run check",
+      "default": true
+    },
+    {
+      "id": "mon-projet",
+      "name": "Mon autre projet",
+      "path": "C:\\projets\\mon-projet",
+      "startCmd": "npm start",
+      "testCmd": "npm test",
+      "checkCmd": "npm run check"
+    }
+  ],
+  "theme": {
+    "name": "Nuit",
+    "accent": "#00a3ff",
+    "danger": "#ff4d4d",
+    "green": "#2ecc71",
+    "orange": "#f39c12",
+    "bg": "#090b10",
+    "card": "#10141b",
+    "border": "#232830",
+    "muted": "#7c828a",
+    "fg": "#eaeaea"
+  },
+  "ui": {
+    "tabs": {
+      "monitoring": { "label": "Monitoring", "enabled": true },
+      "processes": { "label": "Processus", "enabled": true },
+      "media": { "label": "Média", "enabled": true },
+      "kilo": { "label": "Agents IA", "enabled": true },
+      "actions": { "label": "Actions", "enabled": true }
+    },
+    "cards": {
+      "monitoring": { "cpu": true, "ram": true, "gpu": true, "network": true, "disks": true, "interfaces": true, "charts": true },
+      "actions": { "power": true, "apps": true }
+    },
+    "brand": "PC Dashboard"
+  }
+}
