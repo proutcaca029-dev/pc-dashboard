@@ -1,10 +1,12 @@
 {
   "name": "pc-dashboard",
   "version": "2.0.0",
-  "description": "Dashboard de monitoring et contrôle PC Windows accessible depuis iPhone en local",
+  "description": "PC Dashboard : monitoring temps réel (CPU/RAM/GPU/réseau/disques), contrôle du PC (processus, média, volume, actions) et accès distant à Kilo/Cline/Claude depuis un téléphone, sur le réseau local.",
   "main": "server/index.js",
   "scripts": {
     "start": "node server/index.js",
+    "setup": "powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1",
+    "start:background": "powershell -NoProfile -ExecutionPolicy Bypass -File start.ps1",
     "dev": "node server/index.js",
     "check": "node --check server/index.js && node --check public/app.js && node --check test/smoke.js",
     "test": "node test/smoke.js"

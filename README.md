@@ -1,5 +1,9 @@
    # PC Dashboard — v2
 
+**Un tableau de bord de contrôle de PC Windows accessible depuis un iPhone ou n'importe quel appareil sur votre réseau local** : monitoring temps réel (CPU, RAM, GPU, réseau, disques, processus), contrôle de la session (veille, verrouillage, arrêt/redémarrage), média (lecture/pause, volume) et accès à des agents IA distants (Kilo, Claude, Cline) depuis votre téléphone. Pensé pour être ajouté à l'écran d'accueil (PWA, plein écran).
+
+**Installation : 1. double-clic sur `setup.ps1` → 2. `npm start` → 3. scanner le QR code avec le PIN → 4. ajouter à l'écran d'accueil.** Voir plus bas.
+
 Dashboard de monitoring et de contrôle de PC Windows, accessible depuis un iPhone (ou tout appareil) via le réseau local en Safari. Conçu pour être ajouté à l'écran d'accueil (PWA, plein écran).
 
 > ## Installation rapide (sans ligne de commande)
