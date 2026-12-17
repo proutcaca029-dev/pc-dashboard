@@ -157,8 +157,6 @@ Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -Comm
 - **Actions rapides** : verrouiller, veille, éteindre, redémarrer (confirmation + délai d'annulation de 30 s), annuler l'arrêt, lancer une application configurée.
 - **Sécurité** : authentification PIN (comparaison à temps constant, PIN accepté en chaîne ou en nombre), blocage après 5 échecs, rechargement du PIN à chaud avec invalidation des sessions, token de session vérifié sur toutes les routes et le WebSocket, en-têtes de sécurité (CSP, `nosniff`, anti-framing), échappement HTML systématique côté client. **Attention** : l'onglet Kilo donne un accès shell complet au PC à toute personne connaissant le PIN — réseau local uniquement, PIN fort, ne jamais exposer le dashboard sur Internet.
 
-## Structure
-
 ## Structure du projet
 
 ```
