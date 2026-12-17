@@ -159,18 +159,37 @@ Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -Comm
 
 ## Structure
 
+## Structure du projet
+
 ```
-setup.ps1          installation automatique (deps + .env avec PIN aléatoire)
-start.ps1          lance le serveur (arrière-plan ou -foreground)
-server/        index.js (Express + WebSocket + API), metrics-worker.ps1 (compteurs temps réel), volume.ps1 (CoreAudio), media.ps1 (touches média SendInput)
-public/        index.html, style.css, app.js, sw.js, manifest.json, icon-192.png, icon-512.png
-test/          smoke.js (tests bout-en-bout : npm test)
-.env           configuration (PIN, port, clés API) — le PIN y est rechargeable à chaud
-.env.example   exemple de configuration
-config.json    apps, projets, thème, UI, processus protégés
-logs/          journaux du serveur en arrière-plan (optionnel)
-package.json   dépendances et scripts
-README.md      ce fichier
+setup.ps1             installation automatique (vérifie Node.js, npm install, crée .env avec PIN aléatoire)
+start.ps1             lance le serveur (arrière-plan avec logs, ou -foreground en premier plan)
+
+server/
+  index.js            serveur HTTP + WebSocket + toutes les routes API (monitoring, processus, média, kilo/agents, actions)
+  metrics-worker.ps1  worker PowerShell persistant : compteurs de performance CPU/RAM/réseau (~1 mesure/s)
+  volume.ps1          lecture/réglage du volume système (CoreAudio)
+  media.ps1           touches média (play/pause/skip) via SendInput
+
+public/
+  index.html          interface (écran PIN + application, 5 onglets)
+  style.css           thème sombre, responsive, mobile-first, PWA
+  app.js              logique front : WebSocket temps réel, graphiques, processus, média, agents IA, actions
+  sw.js               service worker (PWA)
+  manifest.json       manifest PWA
+  icon-192.png / icon-512.png   icônes PWA
+
+test/
+  smoke.js            tests bout-en-bout (npm test) : login, monitoring, processus, WebSocket, volume, kilo, apps
+
+.env                  configuration (PIN, port, clés API) — à créer depuis .env.example (jamais commité)
+.env.example          exemple de configuration
+.gitignore            ignore node_modules/, .env, logs/, *.log
+config.json           apps, projets, thème, UI, processus protégés
+package.json          dépendances et scripts (start, setup, start:background, check, test)
+package-lock.json     verrouillage des dépendances (commité)
+logs/                 journaux du serveur si lancé via start.ps1 (optionnel)
+README.md             ce fichier
 ```
 
 ## Tests
