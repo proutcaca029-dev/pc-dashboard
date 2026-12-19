@@ -46,15 +46,15 @@
   ],
   "theme": {
     "name": "Nuit",
-    "accent": "#00a3ff",
-    "danger": "#ff4d4d",
-    "green": "#2ecc71",
-    "orange": "#f39c12",
-    "bg": "#090b10",
-    "card": "#10141b",
-    "border": "#232830",
-    "muted": "#7c828a",
-    "fg": "#eaeaea"
+    "accent": "#5aa2ff",
+    "danger": "#f2555a",
+    "green": "#3ecf8e",
+    "orange": "#f0b429",
+    "bg": "#0e1217",
+    "card": "#151a21",
+    "border": "#262f3a",
+    "muted": "#8b97a6",
+    "fg": "#e8edf3"
   },
   "ui": {
     "tabs": {
@@ -69,5 +69,17 @@
       "actions": { "power": true, "apps": true }
     },
     "brand": "PC Dashboard"
+  },
+  "inactivityLockMinutes": 30,
+  "alerts": {
+    "cpu": 85,
+    "ram": 90,
+    "gpu": 90,
+    "temp": 80,
+    "disk": 90,
+    "forSec": 10
+  },
+  "screenshot": {
+    "enabled": false
   }
 }

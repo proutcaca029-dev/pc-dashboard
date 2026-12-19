@@ -57,16 +57,16 @@ function Get-MediaData {
     $info.title = $props.Title
     $info.artist = $props.Artist
     $info.album = $props.AlbumTitle
-    # Thumbnail
-    $thumbStream = Await-Op ($s.TryGetThumbnailAsync()) [Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Foundation.UniversalApiContract, ContentType=WindowsRuntime]
-    if ($thumbStream) {
-      $reader = [Windows.Storage.Streams.DataReader]::FromStream($thumbStream.GetInputStreamAt(0))
-      Await-Op ($reader.LoadAsync($thumbStream.Size)) [System.UInt32] | Out-Null
-      $bytes = New-Object byte[] $thumbStream.Size
-      $reader.ReadBytes($bytes)
-      $b64 = [Convert]::ToBase64String($bytes)
-      $ct = $thumbStream.ContentType
-      $info.thumbnail = "data:$ct;base64,$b64"
+    # Pochette : Thumbnail est une reference de flux, il faut l'ouvrir (OpenReadAsync)
+    if ($props.Thumbnail) {
+      $stType = [Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType=WindowsRuntime]
+      $st = Await-Op ($props.Thumbnail.OpenReadAsync()) $stType
+      $net = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($st)
+      $ms = New-Object System.IO.MemoryStream
+      $net.CopyTo($ms)
+      if ($ms.Length -gt 0 -and $ms.Length -lt 1500000) {
+        $info.thumbnail = 'data:' + $st.ContentType + ';base64,' + [Convert]::ToBase64String($ms.ToArray())
+      }
     }
   } catch {}
   return $info
@@ -85,24 +85,24 @@ switch ($Action) {
     if ($pi.Controls.IsPlayEnabled) { $s.TryPlayAsync() | Out-Null }
     elseif ($pi.Controls.IsPauseEnabled) { $s.TryPauseAsync() | Out-Null }
     else { @{ ok=$false; error='no_control' } | ConvertTo-Json -Compress; exit }
-    Start-Sleep -Milliseconds 150
+    Start-Sleep -Milliseconds 700
     Get-MediaData | ConvertTo-Json -Compress
   }
   'next' {
     $s = Get-Session
     if (-not $s -or -not $s.GetPlaybackInfo().Controls.IsNextEnabled) { @{ ok=$false; error='no_session_or_control' } | ConvertTo-Json -Compress; exit }
     $s.TrySkipNextAsync() | Out-Null
-    Start-Sleep -Milliseconds 150
+    Start-Sleep -Milliseconds 700
     Get-MediaData | ConvertTo-Json -Compress
   }
   'prev' {
     $s = Get-Session
     if (-not $s -or -not $s.GetPlaybackInfo().Controls.IsPreviousEnabled) { @{ ok=$false; error='no_session_or_control' } | ConvertTo-Json -Compress; exit }
     $s.TrySkipPreviousAsync() | Out-Null
-    Start-Sleep -Milliseconds 150
+    Start-Sleep -Milliseconds 700
     Get-MediaData | ConvertTo-Json -Compress
   }
-  'volup' { & "F:\pc-dashboard\server\volume.ps1" -Action set -Value (($(& "F:\pc-dashboard\server\volume.ps1" -Action get | ConvertFrom-Json).volume + 5)) }
-  'voldown' { & "F:\pc-dashboard\server\volume.ps1" -Action set -Value (($(& "F:\pc-dashboard\server\volume.ps1" -Action get | ConvertFrom-Json).volume - 5)) }
-  'mute' { & "F:\pc-dashboard\server\volume.ps1" -Action toggle-mute }
+  'volup' { & "$PSScriptRoot\volume.ps1" -Action set -Value (($(& "$PSScriptRoot\volume.ps1" -Action get | ConvertFrom-Json).volume + 5)) }
+  'voldown' { & "$PSScriptRoot\volume.ps1" -Action set -Value (($(& "$PSScriptRoot\volume.ps1" -Action get | ConvertFrom-Json).volume - 5)) }
+  'mute' { & "$PSScriptRoot\volume.ps1" -Action toggle-mute }
 }

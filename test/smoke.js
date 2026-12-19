@@ -241,6 +241,46 @@ async function main() {
     await req('POST', '/api/logout', {}, token2);
     const meAfterLogout = await req('GET', '/api/me', undefined, token2);
     check('logout invalide la session -> 401', meAfterLogout.status === 401, JSON.stringify(meAfterLogout));
+
+    // Verrouillage cote serveur : une session verrouillee refuse toutes les routes /api sauf /api/unlock
+    const lockRes = await req('POST', '/api/lock', {}, token);
+    check('session lock -> 200', lockRes.status === 200 && lockRes.data.locked === true, JSON.stringify(lockRes));
+    const lockedMonitoring = await req('GET', '/api/monitoring', undefined, token);
+    check('route protegee refusee quand verrouillee -> 423', lockedMonitoring.status === 423 && lockedMonitoring.data.error === 'session_verrouillee', JSON.stringify(lockedMonitoring));
+    const lockedApps = await req('GET', '/api/apps', undefined, token);
+    check('autre route protegee refusee quand verrouillee -> 423', lockedApps.status === 423, JSON.stringify(lockedApps));
+    const unlockRes = await req('POST', '/api/unlock', { pin: PIN }, token);
+    check('session unlock -> 200', unlockRes.status === 200 && unlockRes.data.unlocked === true, JSON.stringify(unlockRes));
+    const unlockedMonitoring = await req('GET', '/api/monitoring', undefined, token);
+    check('route protegee accessible apres deverrouillage -> 200', unlockedMonitoring.status === 200, JSON.stringify(unlockedMonitoring));
+
+    // Capture d'ecran : sans token -> 401
+    const screenshotNoToken = await req('POST', '/api/screenshot');
+    check('screenshot sans token -> 401', screenshotNoToken.status === 401 && screenshotNoToken.data.error === 'non_authentifie', JSON.stringify(screenshotNoToken));
+
+    // Capture d'ecran : enabled=false dans config.json -> 403
+    const screenshotDisabled = await req('POST', '/api/screenshot', {}, token);
+    check('screenshot desactive -> 403', screenshotDisabled.status === 403 && screenshotDisabled.data.error === 'screenshot_desactive', JSON.stringify(screenshotDisabled));
+
+    // Capture d'ecran : session verrouillee -> 423
+    const lock2 = await req('POST', '/api/lock', {}, token);
+    check('session lock (2) -> 200', lock2.status === 200 && lock2.data.locked === true, JSON.stringify(lock2));
+    const screenshotLocked = await req('POST', '/api/screenshot', {}, token);
+    check('screenshot session verrouillee -> 423', screenshotLocked.status === 423 && screenshotLocked.data.error === 'session_verrouillee', JSON.stringify(screenshotLocked));
+
+    // Deverrouiller pour les tests de PIN sur /api/unlock
+    const unlock2 = await req('POST', '/api/unlock', { pin: PIN }, token);
+    check('session unlock (2) -> 200', unlock2.status === 200 && unlock2.data.unlocked === true, JSON.stringify(unlock2));
+
+    // 5 mauvais PIN sur /api/unlock -> blocage (429 au 5eme)
+    let unlockFailCount = 0;
+    let lastUnlockFail = null;
+    for (let i = 0; i < 5; i++) {
+      const r = await req('POST', '/api/unlock', { pin: '0000' }, token);
+      if (r.status === 429) unlockFailCount += 1;
+      lastUnlockFail = r;
+    }
+    check('5 mauvais PIN sur unlock -> blocage 429', unlockFailCount >= 1 && lastUnlockFail.status === 429 && lastUnlockFail.data.error === 'pin_bloque', JSON.stringify(lastUnlockFail));
   } catch (e) {
     failures += 1;
     console.error('ERREUR FATALE:', e.message);

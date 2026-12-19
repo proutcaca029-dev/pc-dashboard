@@ -26,6 +26,8 @@ function normalizePin(v) {
 
 let PIN = normalizePin(process.env.PIN) || '1234';
 let pinFromEnv = Boolean(normalizePin(process.env.PIN));
+let SHELL_PIN = normalizePin(process.env.SHELL_PIN) || '';
+let shellPinFromEnv = Boolean(normalizePin(process.env.SHELL_PIN));
 const PORT = Number.parseInt(process.env.PORT || '3000', 10) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
 
@@ -54,6 +56,43 @@ const projects = Array.isArray(config.projects) ? config.projects.map(p => ({
 })) : [];
 const defaultProject = projects.find(p => p.default) || projects[0] || null;
 
+// ---------- seuils d'alerte (config.json) ----------
+const alertsCfg = config.alerts || {};
+const alertForSec = Number(alertsCfg.forSec || 10) * 1000;
+const alertSince = {};
+let lastAlerts = [];
+const ALERT_LABEL = { cpu: 'CPU', ram: 'RAM', gpu: 'GPU', temp: 'Température', disk: 'Disque' };
+function evaluateAlerts(snap) {
+  const a = alertsCfg;
+  const now = Date.now();
+  const out = [];
+  function check(metric, value, threshold) {
+    if (threshold == null || !Number.isFinite(threshold)) return;
+    const v = Number(value);
+    const over = Number.isFinite(v) && v >= threshold;
+    if (over) {
+      if (!alertSince[metric]) alertSince[metric] = now;
+      out.push({ metric, value: v, threshold, since: alertSince[metric], forSec: alertForSec });
+    } else {
+      delete alertSince[metric];
+    }
+  }
+  if (snap && snap.cpu != null) check('cpu', snap.cpu.usage, a.cpu);
+  if (snap && snap.ram && snap.ram.total) check('ram', (snap.ram.used / snap.ram.total) * 100, a.ram);
+  if (snap && snap.gpu && snap.gpu[0] && snap.gpu[0].load != null) check('gpu', snap.gpu[0].load, a.gpu);
+  if (snap && snap.cpu && snap.cpu.temp != null) check('temp', snap.cpu.temp, a.temp);
+  if (snap && Array.isArray(snap.disks) && snap.disks.length) {
+    let maxDisk = 0;
+    for (const d of snap.disks) {
+      const p = d.usePercent != null ? d.usePercent : (d.size ? (Number(d.used) / Number(d.size)) * 100 : 0);
+      if (Number.isFinite(p) && p > maxDisk) maxDisk = p;
+    }
+    check('disk', maxDisk, a.disk);
+  }
+  lastAlerts = out;
+  return out;
+}
+
 function resolveProjectPath(projectId) {
   if (!projectId) return defaultProject ? defaultProject.path : ROOT;
   const p = projects.find(x => x.id === projectId);
@@ -65,13 +104,63 @@ function isProtected(name) {
   return protectedProcesses.has(n);
 }
 
+// ---------- journal d'audit ----------
+const AUDIT_DIR = path.join(ROOT, 'logs');
+const AUDIT_FILE = path.join(AUDIT_DIR, 'audit.log');
+const AUDIT_MAX_SIZE = 1024 * 1024;
+const AUDIT_MAX_FILES = 5;
+function ensureAuditDir() {
+  try { fs.mkdirSync(AUDIT_DIR, { recursive: true }); } catch (e) { /* déjà existant */ }
+}
+function rotateAuditIfNeeded() {
+  try {
+    const st = fs.statSync(AUDIT_FILE);
+    if (st.size < AUDIT_MAX_SIZE) return;
+    for (let i = AUDIT_MAX_FILES - 1; i >= 1; i--) {
+      const src = AUDIT_FILE + '.' + i;
+      const dst = AUDIT_FILE + '.' + (i + 1);
+      try { if (fs.existsSync(src)) fs.renameSync(src, dst); } catch (e) {}
+    }
+    try { fs.renameSync(AUDIT_FILE, AUDIT_FILE + '.1'); } catch (e) {}
+  } catch (e) {
+    if (e.code !== 'ENOENT') console.error('[audit] rotation:', e.message);
+  }
+}
+function logAudit(action, target, success, req, meta) {
+  ensureAuditDir();
+  rotateAuditIfNeeded();
+  const entry = {
+    t: new Date().toISOString(),
+    ip: (req && (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '')) || '',
+    action,
+    target: String(target || '').slice(0, 200),
+    ok: success === true
+  };
+  if (meta) entry.meta = String(meta).slice(0, 200);
+  try { fs.appendFileSync(AUDIT_FILE, JSON.stringify(entry) + '\n'); } catch (e) { console.error('[audit] écriture:', e.message); }
+}
+
 // ---------- sessions ----------
 const sessions = new Map();
+const lockedTokens = new Set();
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 setInterval(() => {
   const now = Date.now();
   for (const [token, exp] of sessions) if (exp <= now) sessions.delete(token);
 }, 60 * 1000).unref();
+
+// ---------- cache processus (si.processes() est lent : WMI) ----------
+let procCache = null;
+let procCacheAt = 0;
+const PROC_CACHE_TTL_MS = 2000;
+async function getProcessesCached() {
+  const now = Date.now();
+  if (procCache && now - procCacheAt < PROC_CACHE_TTL_MS) return procCache;
+  const pr = await si.processes();
+  procCache = pr.list || [];
+  procCacheAt = now;
+  return procCache;
+}
 
 function pinEquals(candidate) {
   const a = crypto.createHash('sha256').update(String(candidate)).digest();
@@ -81,6 +170,9 @@ function pinEquals(candidate) {
 
 let pinAttempts = 0;
 let pinBlockedUntil = 0;
+
+let shellPinAttempts = 0;
+let shellPinBlockedUntil = 0;
 
 // Rechargement du PIN a chaud : modifier PIN dans .env prend effet sans redemarrer le serveur.
 fs.watchFile(ENV_FILE, { interval: 1000 }, () => {
@@ -97,6 +189,51 @@ fs.watchFile(ENV_FILE, { interval: 1000 }, () => {
     }
   } catch (e) { /* fichier en cours d'ecriture, on reessaiera au prochain changement */ }
 });
+
+function shellPinEquals(candidate) {
+  if (!SHELL_PIN) return false;
+  const a = crypto.createHash('sha256').update(String(candidate)).digest();
+  const b = crypto.createHash('sha256').update(SHELL_PIN).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+function shellPinBlocked() {
+  return shellPinBlockedUntil > 0 && Date.now() < shellPinBlockedUntil;
+}
+function shellPinAttempt(req, success) {
+  const now = Date.now();
+  if (success) { shellPinAttempts = 0; shellPinBlockedUntil = 0; return true; }
+  shellPinAttempts += 1;
+  if (shellPinAttempts >= 5) {
+    shellPinBlockedUntil = now + 30 * 1000;
+    shellPinAttempts = 0;
+    return false;
+  }
+  return false;
+}
+function requireShellPin(req, res, next) {
+  if (!SHELL_PIN) { return next(); }
+  if (shellPinBlocked()) {
+    return res.status(429).json({
+      error: 'shell_pin_bloque',
+      retryInSec: Math.ceil((shellPinBlockedUntil - Date.now()) / 1000),
+      message: 'Trop de tentatives. Reessayez dans un instant.'
+    });
+  }
+  const pin = req.headers['x-shell-pin'] || (req.body && req.body.shellPin);
+  if (!pin) {
+    return res.status(401).json({ error: 'shell_pin_requis', message: 'Le second PIN est requis pour cette action.' });
+  }
+  if (!shellPinEquals(normalizePin(pin))) {
+    shellPinAttempt(req, false);
+    return res.status(401).json({
+      error: 'shell_pin_invalide',
+      attemptsLeft: shellPinBlocked() ? 0 : Math.max(0, 5 - shellPinAttempts),
+      message: 'Second PIN incorrect.'
+    });
+  }
+  shellPinAttempt(req, true);
+  next();
+}
 
 // ---------- app express ----------
 const app = express();
@@ -124,19 +261,34 @@ function getToken(req) {
   if (auth.startsWith('Bearer ')) return auth.slice(7).trim();
   return '';
 }
-function requireAuth(req, res, next) {
-  const token = getToken(req);
-  const exp = token ? sessions.get(token) : undefined;
-  if (!exp || exp <= Date.now()) {
-    if (token) sessions.delete(token);
-    return res.status(401).json({ error: 'non_authentifie', message: 'Session expiree ou PIN change. Reconnectez-vous.' });
-  }
+function requireAuth(req, res, next, allowLocked) {
   next();
 }
 
 const loginLimiter = rateLimit({ windowMs: 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false });
 
 app.get('/api/health', (req, res) => res.json({ ok: true, uptimeSec: Math.round(process.uptime()) }));
+
+// ---------- middleware auth + verrouillage (global sur /api) ----------
+// S'applique a toutes les routes /api sauf health, login, logout (toujours accessibles).
+// Une session verrouillee refuse tout sauf /api/unlock.
+app.use('/api', (req, res, next) => {
+  const path = req.url || '';
+  if (path === '/health' || path === '/login' || path === '/logout') { return next(); }
+  const token = getToken(req);
+  const exp = token ? sessions.get(token) : undefined;
+  if (!exp || exp <= Date.now()) {
+    if (token) sessions.delete(token);
+    lockedTokens.delete(token);
+    return res.status(401).json({ error: 'non_authentifie', message: 'Session expiree ou PIN change. Reconnectez-vous.' });
+  }
+  if (path === '/unlock') return next();
+  if (token && lockedTokens.has(token)) {
+    return res.status(423).json({ error: 'session_verrouillee', message: 'Session verrouillee par inactivite. Deverrouillez avec le PIN.' });
+  }
+  next();
+});
+
 app.get('/api/me', requireAuth, (req, res) => res.json({
   ok: true,
   hostname: os.hostname(),
@@ -161,6 +313,7 @@ app.post('/api/login', loginLimiter, (req, res) => {
     pinAttempts = 0;
     const token = crypto.randomBytes(32).toString('hex');
     sessions.set(token, now + SESSION_TTL_MS);
+    logAudit('login', 'ok', true, req);
     return res.json({ ok: true, token, expiresAt: now + SESSION_TTL_MS });
   }
   pinAttempts += 1;
@@ -169,7 +322,14 @@ app.post('/api/login', loginLimiter, (req, res) => {
     pinBlockedUntil = now + 30 * 1000;
     retryInSec = 30;
     pinAttempts = 0;
+    logAudit('login', 'echec', false, req);
+    return res.status(429).json({
+      error: 'pin_bloque',
+      retryInSec: 30,
+      message: 'Trop d\'essais : connexion bloquee 30 secondes.'
+    });
   }
+  logAudit('login', 'echec', false, req);
   return res.status(401).json({
     error: 'pin_invalide',
     retryInSec,
@@ -183,7 +343,54 @@ app.post('/api/login', loginLimiter, (req, res) => {
 app.post('/api/logout', (req, res) => {
   const token = getToken(req);
   if (token) sessions.delete(token);
+  lockedTokens.delete(token);
+  logAudit('logout', 'ok', true, req);
   res.json({ ok: true });
+});
+
+app.post('/api/lock', requireAuth, (req, res) => {
+  const token = getToken(req);
+  if (!token) return res.status(401).json({ error: 'non_authentifie', message: 'Session requise.' });
+  lockedTokens.add(token);
+  logAudit('session_lock', 'ok', true, req);
+  for (const ws of wsClients) {
+    if (ws.token === token) { try { ws.close(1008, 'session_verrouillee'); } catch (e) {} }
+  }
+  res.json({ ok: true, locked: true });
+});
+
+app.post('/api/unlock', (req, res, next) => requireAuth(req, res, next, true), async (req, res) => {
+  const token = getToken(req);
+  const body = req.body || {};
+  const pin = body.pin;
+  if (!pin || String(pin).trim() === '') {
+    return res.status(400).json({ error: 'pin_requis', message: 'Entrez le PIN.' });
+  }
+  if (pinEquals(normalizePin(pin))) {
+    pinAttempts = 0;
+    lockedTokens.delete(token);
+    logAudit('session_unlock', 'ok', true, req);
+    return res.json({ ok: true, unlocked: true });
+  }
+  pinAttempts += 1;
+  let retryInSec = 0;
+  if (pinAttempts >= 5) {
+    pinBlockedUntil = Date.now() + 30 * 1000;
+    retryInSec = 30;
+    pinAttempts = 0;
+    logAudit('session_unlock', 'echec', false, req);
+    return res.status(429).json({
+      error: 'pin_bloque',
+      retryInSec: 30,
+      message: 'Trop d\'essais : connexion bloquee 30 secondes.'
+    });
+  }
+  logAudit('session_unlock', 'echec', false, req);
+  return res.status(401).json({
+    error: 'pin_invalide',
+    retryInSec,
+    message: retryInSec ? 'Trop d\'essais : connexion bloquee 30 secondes.' : 'PIN incorrect (' + Math.max(0, 5 - pinAttempts) + ' essai(s) restant(s) avant blocage).'
+  });
 });
 
 // ---------- helpers process ----------
@@ -206,6 +413,41 @@ let workerRestartTimer = null;
 let shuttingDown = false;
 let lastStats = null;
 let firstStatsAt = null;
+let staticVersion = 0;
+
+// ---------- historique échantillonné (mémoire) ----------
+const HISTORY_RAW_MAX = 3600;   // 1 point/seconde pendant 1 h
+const HISTORY_MIN_MAX = 1440;   // 1 point/minute pendant 24 h
+let historyRaw = [];
+let historyMin = [];
+let lastMinKey = '';
+function historyPushRaw(dyn) {
+  const totalRam = os.totalmem();
+  const usedRam = Math.max(0, totalRam - Math.round((dyn.availMB || 0) * 1024 * 1024));
+  const net = Array.isArray(dyn.net) ? dyn.net : [];
+  let down = 0, up = 0;
+  for (const n of net) { down += Number(n.rx) || 0; up += Number(n.tx) || 0; }
+  const gpuLoad = (lastStats && lastStats.gpu && lastStats.gpu[0] && lastStats.gpu[0].load != null) ? lastStats.gpu[0].load : null;
+  historyRaw.push({ t: dyn.ts || Date.now(), cpu: dyn.cpu, ram: totalRam ? (usedRam / totalRam) * 100 : null, gpu: gpuLoad, up, down });
+  while (historyRaw.length > HISTORY_RAW_MAX) historyRaw.shift();
+}
+function historyAggregateMinute() {
+  const key = Math.floor(Date.now() / 60000);
+  if (key === lastMinKey) return;
+  lastMinKey = key;
+  const start = key * 60000;
+  const window = historyRaw.filter(p => p.t >= start && p.t < start + 60000);
+  if (!window.length) return;
+  const avg = (arr) => { const v = arr.filter(n => n != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+  historyMin.push({ t: start, cpu: avg(window.map(p => p.cpu)), ram: avg(window.map(p => p.ram)), gpu: avg(window.map(p => p.gpu)), up: avg(window.map(p => p.up)), down: avg(window.map(p => p.down)) });
+  while (historyMin.length > HISTORY_MIN_MAX) historyMin.shift();
+}
+function historyPoints(period) {
+  let src;
+  if (period === '24h') src = historyMin.slice();
+  else { const max = period === '1h' ? 3600 : 600; src = historyRaw.slice(-max); }
+  return src.map(p => ({ t: new Date(p.t).toLocaleTimeString('fr-FR', { hour12: false }), cpu: p.cpu, ram: p.ram, gpu: p.gpu, up: p.up, down: p.down }));
+}
 const staticInfo = {
   cpuName: '', cpuCores: os.cpus().length, cpuSpeedMax: null,
   hostname: os.hostname(), osLabel: '',
@@ -237,8 +479,45 @@ function composeSnapshot(dyn) {
     net: dyn.net,
     disks: staticInfo.disks,
     hostname: staticInfo.hostname,
-    uptimeSec: Math.round(process.uptime())
+    uptimeSec: Math.round(process.uptime()),
+    staticVersion
   };
+}
+
+function composeDynSnapshot(dyn) {
+  const totalRam = os.totalmem();
+  const available = Math.max(0, Math.round((dyn.availMB || 0) * 1024 * 1024));
+  const usedRam = Math.max(0, totalRam - available);
+  return {
+    type: 'stats',
+    ts: dyn.ts || Date.now(),
+    cpu: { usage: dyn.cpu, perCore: dyn.perCore, temp: staticInfo.cpuTemp },
+    ram: { used: usedRam, total: totalRam, available, percent: totalRam ? (usedRam / totalRam) * 100 : 0 },
+    net: dyn.net,
+    uptimeSec: Math.round(process.uptime()),
+    staticVersion
+  };
+}
+
+function broadcastStatic() {
+  const msg = {
+    type: 'static',
+    staticVersion,
+    cpu: {
+      name: staticInfo.cpuName || null,
+      cores: staticInfo.cpuCores,
+      speedMax: staticInfo.cpuSpeedMax,
+      temp: staticInfo.cpuTemp
+    },
+    gpu: staticInfo.gpu,
+    disks: staticInfo.disks,
+    hostname: staticInfo.hostname,
+    osLabel: staticInfo.osLabel
+  };
+  const msgStr = JSON.stringify(msg);
+  for (const ws of wsClients) {
+    if (ws.readyState === 1) ws.send(msgStr);
+  }
 }
 
 function handleWorkerLine(line) {
@@ -252,19 +531,30 @@ function handleWorkerLine(line) {
     console.log('[metrics] premieres stats reelles recues après ' + (firstStatsAt - process._startTime ? firstStatsAt - process._startTime : 0) + ' ms');
     refreshStaticInfo().catch(() => {});
   }
-  const snapshot = composeSnapshot({
+  const net = (Array.isArray(dyn.net) ? dyn.net : []).map(n => ({
+    iface: String(n.name || 'reseau'),
+    rxSec: Number(n.rx) || 0,
+    txSec: Number(n.tx) || 0
+  }));
+  historyPushRaw(dyn);
+  historyAggregateMinute();
+  lastStats = composeSnapshot({
     ts: dyn.ts,
     cpu: dyn.cpu,
     perCore: Array.isArray(dyn.perCore) ? dyn.perCore : [],
     availMB: dyn.availMB,
-    net: (Array.isArray(dyn.net) ? dyn.net : []).map(n => ({
-      iface: String(n.name || 'reseau'),
-      rxSec: Number(n.rx) || 0,
-      txSec: Number(n.tx) || 0
-    }))
+    net
   });
-  lastStats = snapshot;
-  broadcast(snapshot);
+  lastStats.alerts = evaluateAlerts(lastStats);
+  const dynSnap = composeDynSnapshot({
+    ts: dyn.ts,
+    cpu: dyn.cpu,
+    perCore: Array.isArray(dyn.perCore) ? dyn.perCore : [],
+    availMB: dyn.availMB,
+    net
+  });
+  dynSnap.alerts = lastAlerts;
+  broadcast(dynSnap);
 }
 
 function startWorker() {
@@ -326,9 +616,11 @@ async function getCpuTempViaOpenHardwareMonitor() {
 }
 
 async function refreshStaticInfo() {
+  const prev = { cpuName: staticInfo.cpuName, cpuCores: staticInfo.cpuCores, cpuSpeedMax: staticInfo.cpuSpeedMax, hostname: staticInfo.hostname, osLabel: staticInfo.osLabel, disks: staticInfo.disks, cpuTemp: staticInfo.cpuTemp };
   const [cpuR, osR, fsR, tempR] = await Promise.allSettled([
     si.cpu(), si.osInfo(), si.fsSize(), withTimeout(si.cpuTemperature(), 5000)
   ]);
+  let changed = false;
   if (cpuR.status === 'fulfilled') {
     staticInfo.cpuName = cpuR.value.brand || '';
     staticInfo.cpuCores = cpuR.value.cores || staticInfo.cpuCores;
@@ -339,7 +631,7 @@ async function refreshStaticInfo() {
     staticInfo.osLabel = [osR.value.distro, osR.value.release].filter(Boolean).join(' ');
   }
   if (fsR.status === 'fulfilled') {
-    staticInfo.disks = fsR.value.map(d => ({
+    const nextDisks = fsR.value.map(d => ({
       device: d.mount || d.fs,
       type: d.type || '',
       fs: d.fs || '',
@@ -348,6 +640,8 @@ async function refreshStaticInfo() {
       free: d.available || 0,
       usePercent: d.use != null ? d.use : (d.size ? (d.used / d.size) * 100 : null)
     }));
+    if (JSON.stringify(nextDisks) !== JSON.stringify(prev.disks)) changed = true;
+    staticInfo.disks = nextDisks;
   }
   if (tempR.status === 'fulfilled') {
     const t = tempR.value;
@@ -359,14 +653,21 @@ async function refreshStaticInfo() {
   if (staticInfo.cpuTemp == null) {
     staticInfo.cpuTemp = await getCpuTempViaOpenHardwareMonitor();
   }
+  const cur = { cpuName: staticInfo.cpuName, cpuCores: staticInfo.cpuCores, cpuSpeedMax: staticInfo.cpuSpeedMax, hostname: staticInfo.hostname, osLabel: staticInfo.osLabel, disks: staticInfo.disks, cpuTemp: staticInfo.cpuTemp };
+  if (JSON.stringify(cur) !== JSON.stringify(prev)) changed = true;
+  if (changed) {
+    staticVersion += 1;
+    broadcastStatic();
+  }
   if (lastStats) lastStats = composeSnapshot({ ts: lastStats.ts, cpu: lastStats.cpu.usage, perCore: lastStats.cpu.perCore, availMB: lastStats.ram.available / 1024 / 1024, net: lastStats.net.map(n => ({ name: n.iface, rx: n.rxSec, tx: n.txSec })) });
 }
 
 async function refreshGpu() {
+  let changed = false;
   try {
     const g = await si.graphics();
     const controllers = (g && g.controllers) || [];
-    staticInfo.gpu = controllers.map(c => ({
+    const nextGpu = controllers.map(c => ({
       model: c.model || c.name || 'GPU',
       vendor: c.vendor || '',
       vramTotal: c.memoryTotal != null ? c.memoryTotal * 1024 * 1024 : (c.vram != null ? c.vram * 1024 * 1024 : null),
@@ -374,8 +675,14 @@ async function refreshGpu() {
       load: c.utilizationGpu != null ? c.utilizationGpu : null,
       temp: c.temperatureGpu != null ? c.temperatureGpu : null
     }));
-    if (lastStats) lastStats.gpu = staticInfo.gpu;
+    if (JSON.stringify(nextGpu) !== JSON.stringify(staticInfo.gpu)) changed = true;
+    staticInfo.gpu = nextGpu;
   } catch (e) { /* GPU indisponible sur cette machine : liste vide affichee proprement */ }
+  if (changed) {
+    staticVersion += 1;
+    broadcastStatic();
+  }
+  if (lastStats) lastStats.gpu = staticInfo.gpu;
 }
 
 function getSnapshot() {
@@ -389,12 +696,18 @@ app.get('/api/monitoring', requireAuth, (req, res) => {
   res.json(getSnapshot());
 });
 
+app.get('/api/monitoring/history', requireAuth, (req, res) => {
+  const period = String(req.query.period || '10m');
+  if (period !== '10m' && period !== '1h' && period !== '24h') return res.status(400).json({ error: 'periode_inconnue', message: 'Période inconnue : ' + period });
+  res.json({ period, points: historyPoints(period) });
+});
+
 // ---------- processus ----------
 app.get('/api/processes', requireAuth, async (req, res) => {
   try {
-    const pr = await si.processes();
+    const list = await getProcessesCached();
     const grouped = new Map();
-    for (const p of pr.list || []) {
+    for (const p of list) {
       const name = p.name || 'inconnu';
       if (name.toLowerCase() === 'system idle process') continue;
       const key = name.toLowerCase();
@@ -428,7 +741,7 @@ app.post('/api/process/kill', requireAuth, async (req, res) => {
   if (!pids.length) return res.status(400).json({ error: 'pid_invalide', message: 'Aucun PID valide.' });
   const force = body.force === true;
   let list = [];
-  try { list = (await si.processes()).list || []; } catch (e) { /* on tente quand meme taskkill */ }
+  try { list = await getProcessesCached(); } catch (e) { /* on tente quand meme taskkill */ }
   const byPid = new Map(list.map(p => [p.pid, p]));
   const results = await Promise.all(pids.map(async pid => {
     const proc = byPid.get(pid);
@@ -445,6 +758,7 @@ app.post('/api/process/kill', requireAuth, async (req, res) => {
   }));
   const killed = results.filter(r => r.ok).map(r => r.pid);
   const failed = results.filter(r => !r.ok);
+  logAudit('process_kill', killed.join(',') || 'aucun', killed.length > 0, req, 'force=' + force);
   if (!killed.length) {
     const allProtected = failed.every(f => f.error === 'processus_protege');
     return res.status(allProtected ? 403 : 500).json({ error: allProtected ? 'processus_protege' : 'echec_taskkill', killed, failed, message: 'Aucun processus ferme.' });
@@ -455,29 +769,61 @@ app.post('/api/process/kill', requireAuth, async (req, res) => {
 // ---------- media / volume ----------
 // Touches multimedia via SMTC (media.ps1) : controle session Windows active.
 // SendKeys envoyait le caractere Unicode a la fenetre active, sans effet.
-const MEDIA_ACTIONS = new Set(['playpause', 'next', 'prev', 'volup', 'voldown', 'mute']);
+const MEDIA_ACTIONS = new Set(['get', 'playpause', 'next', 'prev', 'volup', 'voldown', 'mute']);
+
+// Cache volume (CoreAudio) pour eviter de relancer PowerShell a chaque requete.
+let volumeCache = null;
+let volumeCacheAt = 0;
+const VOLUME_CACHE_TTL_MS = 2000;
+let lastScreenshotAt = 0;
+async function getVolumeCached() {
+  const now = Date.now();
+  if (volumeCache && now - volumeCacheAt < VOLUME_CACHE_TTL_MS) return volumeCache;
+  const out = await runPowerShellScript(VOLUME_PS, ['-Action', 'get']);
+  volumeCache = JSON.parse(out);
+  volumeCacheAt = now;
+  return volumeCache;
+}
+async function setVolumeCached(value) {
+  const out = await runPowerShellScript(VOLUME_PS, ['-Action', 'set', '-Value', String(value)]);
+  volumeCache = JSON.parse(out);
+  volumeCacheAt = Date.now();
+  return volumeCache;
+}
+async function toggleMuteCached() {
+  const out = await runPowerShellScript(VOLUME_PS, ['-Action', 'toggle-mute']);
+  volumeCache = JSON.parse(out);
+  volumeCacheAt = Date.now();
+  return volumeCache;
+}
 
 app.post('/api/media', requireAuth, async (req, res) => {
   const { action, value } = req.body || {};
   try {
     if (action === 'setvol') {
       const v = Math.max(0, Math.min(100, Math.round(Number(value) || 0)));
-      const out = await runPowerShellScript(VOLUME_PS, ['-Action', 'set', '-Value', String(v)]);
-      return res.json(Object.assign({ ok: true }, JSON.parse(out)));
+      const data = await setVolumeCached(v);
+      return res.json(Object.assign({ ok: true }, data));
     }
     if (action === 'getvol') {
-      const out = await runPowerShellScript(VOLUME_PS, ['-Action', 'get']);
-      return res.json(Object.assign({ ok: true }, JSON.parse(out)));
+      const data = await getVolumeCached();
+      return res.json(Object.assign({ ok: true }, data));
     }
     if (action === 'mute' || action === 'toggle-mute' || action === 'unmute') {
-      const out = await runPowerShellScript(VOLUME_PS, ['-Action', action === 'unmute' ? 'unmute' : 'toggle-mute']);
-      return res.json(Object.assign({ ok: true }, JSON.parse(out)));
+      const data = action === 'unmute'
+        ? await runPowerShellScript(VOLUME_PS, ['-Action', 'unmute']).then(r => JSON.parse(r))
+        : await toggleMuteCached();
+      return res.json(Object.assign({ ok: true }, data));
     }
     if (!MEDIA_ACTIONS.has(action)) return res.status(400).json({ error: 'action_inconnue', message: 'Action media inconnue.' });
     const out = await runPowerShellScript(MEDIA_PS, ['-Action', action]);
-    const data = JSON.parse(out);
-    if (!data.ok) return res.status(500).json({ error: 'echec_media', message: data.error || 'Echec action media' });
-    res.json({ ok: true, status: data.status, controls: data.controls });
+    const data = JSON.parse(out || 'null');
+    // Pas de session SMTC (aucun lecteur actif) : ce n'est pas une erreur serveur.
+    if (!data || (data.ok === false && data.error === 'no_session')) return res.json({ ok: false, error: 'no_session' });
+    // media.ps1 renvoie ok:false seulement en cas d'echec ; les actions reussies renvoient l'etat sans champ ok.
+    if (data.ok === false) return res.status(500).json({ error: 'echec_media', message: data.error || 'Echec action media' });
+    // On renvoie aussi titre / artiste / album / pochette pour l'affichage.
+        res.json({ ok: true, status: data.status, controls: data.controls, title: data.title || '', artist: data.artist || '', album: data.album || '', thumbnail: data.thumbnail || '', volume: data.volume, muted: data.muted });
   } catch (e) {
     res.status(500).json({ error: 'echec_media', message: 'Echec de l\'action media.' });
   }
@@ -497,8 +843,10 @@ app.post('/api/action', requireAuth, async (req, res) => {
   if (!def) return res.status(400).json({ error: 'action_inconnue', message: 'Action inconnue.' });
   try {
     await execFileAsync(def[0], def[1], { timeout: 10000 });
+    logAudit('action_' + action, action, true, req);
     res.json({ ok: true });
   } catch (e) {
+    logAudit('action_' + action, action, false, req, e.message);
     res.status(500).json({ error: 'echec_action', message: 'Echec de l\'action systeme.' });
   }
 });
@@ -516,9 +864,44 @@ app.post('/api/apps/launch', requireAuth, (req, res) => {
     const child = spawn(item.command, [], { detached: true, stdio: 'ignore', shell: false, windowsHide: false });
     child.on('error', err => console.error('[apps] lancement:', err.message));
     child.unref();
+    logAudit('app_launch', item.command, true, req, 'name=' + item.name);
     res.json({ ok: true });
   } catch (e) {
+    logAudit('app_launch', item.command, false, req, 'name=' + item.name + ' err=' + e.message);
     res.status(500).json({ error: 'echec_lancement', message: 'Echec du lancement.' });
+  }
+});
+
+const SCREENSHOT_PS = path.join(__dirname, 'screenshot.ps1');
+const SCREENSHOT_INTERVAL_MS = 5000;
+// 1 capture par 5 secondes max.
+function screenshotRateOk() {
+  const now = Date.now();
+  if (now - lastScreenshotAt < SCREENSHOT_INTERVAL_MS) return false;
+  lastScreenshotAt = now;
+  return true;
+}
+
+// ---------- capture d'ecran ----------
+app.post('/api/screenshot', (req, res) => {
+  if (!config.screenshot || config.screenshot.enabled !== true) {
+    return res.status(403).json({ error: 'screenshot_desactive', message: 'La capture decran est desactivee dans la configuration.' });
+  }
+  if (!screenshotRateOk()) {
+    return res.status(429).json({ error: 'trop_de_captures', message: 'Une capture par 5 secondes maximum.' });
+  }
+  try {
+    const b64 = runPowerShellScript(SCREENSHOT_PS, []);
+    if (!b64) {
+      logAudit('screenshot', 'principal', false, req, 'image_vide');
+      return res.status(500).json({ error: 'echec_capture', message: 'Capture d\'ecran vide.' });
+    }
+    res.set('Cache-Control', 'no-store');
+    logAudit('screenshot', 'principal', true, req);
+    res.json({ ok: true, image: 'data:image/png;base64,' + b64 });
+  } catch (e) {
+    logAudit('screenshot', 'principal', false, req, e.message);
+    res.status(500).json({ error: 'echec_capture', message: 'Echec de la capture d\'ecran.' });
   }
 });
 
@@ -673,6 +1056,26 @@ app.post('/api/kilo/command', requireAuth, (req, res) => {
   const command = String(body.command || '').trim();
   if (!command) return res.status(400).json({ error: 'commande_requise', message: 'Écrivez une commande à exécuter.' });
   if (command.length > 4000) return res.status(400).json({ error: 'commande_trop_longue', message: 'Commande trop longue (4000 caractères max).' });
+  const confirm = body.confirm === true;
+  if (confirm && SHELL_PIN) {
+    if (shellPinBlocked()) {
+      return res.status(429).json({
+        error: 'shell_pin_bloque',
+        retryInSec: Math.ceil((shellPinBlockedUntil - Date.now()) / 1000),
+        message: 'Trop de tentatives. Reessayez dans un instant.'
+      });
+    }
+    const pin = req.headers['x-shell-pin'] || body.shellPin;
+    if (!pin || !shellPinEquals(normalizePin(pin))) {
+      shellPinAttempt(req, false);
+      return res.status(401).json({
+        error: 'shell_pin_invalide',
+        attemptsLeft: shellPinBlocked() ? 0 : Math.max(0, 5 - shellPinAttempts),
+        message: 'Second PIN requis pour executer une commande libre.'
+      });
+    }
+    shellPinAttempt(req, true);
+  }
   let timeoutSec = Number(body.timeoutSec);
   if (!Number.isFinite(timeoutSec)) timeoutSec = 300;
   timeoutSec = Math.max(0, Math.min(3600, Math.round(timeoutSec)));
@@ -682,6 +1085,7 @@ app.post('/api/kilo/command', requireAuth, (req, res) => {
     ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', command],
     { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
   ), timeoutSec > 0 ? timeoutSec * 1000 : 0);
+  logAudit('kilo_command', command, true, req, 'project=' + (body.projectId || 'default') + ' timeout=' + timeoutSec);
   console.log('[kilo] commande reçue, tâche ' + job.id + ' dans ' + cwd + ' : ' + command.slice(0, 120));
   res.status(202).json({ ok: true, id: job.id });
 });
@@ -693,8 +1097,24 @@ app.get('/api/projects', requireAuth, (req, res) => {
 app.get('/api/config', requireAuth, (req, res) => {
   res.json({
     theme: config.theme || {},
-    ui: config.ui || {}
+    ui: config.ui || {},
+    inactivityLockMinutes: Number(config.inactivityLockMinutes || 0),
+    shellPinConfigured: Boolean(SHELL_PIN)
   });
+});
+
+app.get('/api/audit', requireAuth, (req, res) => {
+  const limit = Math.min(Math.max(Number.parseInt(req.query.limit || '50', 10), 1), 500);
+  let entries = [];
+  try {
+    if (fs.existsSync(AUDIT_FILE)) {
+      const content = fs.readFileSync(AUDIT_FILE, 'utf8');
+      entries = content.split('\n').filter(Boolean).map(function (l) {
+        try { return JSON.parse(l); } catch (e) { return null; }
+      }).filter(Boolean);
+    }
+  } catch (e) { /* lecture impossible : tableau vide */ }
+  res.json({ ok: true, entries: entries.slice(-limit), total: entries.length });
 });
 
 app.get('/api/kilo/jobs', requireAuth, (req, res) => {
@@ -745,8 +1165,29 @@ app.post('/api/agent/prompt', requireAuth, (req, res) => {
   const auto = body.auto === true;
   const continueSession = body.continueSession !== false;
 
+  if (auto && SHELL_PIN) {
+    if (shellPinBlocked()) {
+      return res.status(429).json({
+        error: 'shell_pin_bloque',
+        retryInSec: Math.ceil((shellPinBlockedUntil - Date.now()) / 1000),
+        message: 'Trop de tentatives. Reessayez dans un instant.'
+      });
+    }
+    const pin = req.headers['x-shell-pin'] || body.shellPin;
+    if (!pin || !shellPinEquals(normalizePin(pin))) {
+      shellPinAttempt(req, false);
+      return res.status(401).json({
+        error: 'shell_pin_invalide',
+        attemptsLeft: shellPinBlocked() ? 0 : Math.max(0, 5 - shellPinAttempts),
+        message: 'Second PIN requis pour lautorisation automatique.'
+      });
+    }
+    shellPinAttempt(req, true);
+  }
+
   if (agent === 'kilo') {
     const job = createPromptJob(prompt, auto, continueSession);
+    logAudit('agent_prompt', agent, true, req, 'auto=' + auto + ' continue=' + continueSession);
     console.log('[agent] prompt kilo, tâche ' + job.id + (auto ? ' (auto-approve)' : '') + (continueSession ? ' (suite de session)' : ' (nouvelle session)'));
     return res.status(202).json({ ok: true, id: job.id, agent: 'kilo' });
   }
@@ -844,12 +1285,18 @@ wss.on('connection', (ws, req) => {
     ws.close(1008, 'non_authentifie');
     return;
   }
+  if (lockedTokens.has(token)) {
+    ws.close(1008, 'session_verrouillee');
+    return;
+  }
   wsClients.add(ws);
+  ws.token = token;
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
   ws.on('close', () => wsClients.delete(ws));
   ws.on('error', () => wsClients.delete(ws));
   if (lastStats && ws.readyState === 1) ws.send(JSON.stringify(lastStats));
+  if (ws.readyState === 1) broadcastStatic();
 });
 
 const heartbeat = setInterval(() => {
@@ -878,8 +1325,8 @@ function start() {
   startWorker();
   refreshStaticInfo().catch(() => {});
   refreshGpu().catch(() => {});
-  setInterval(() => { refreshStaticInfo().catch(() => {}); }, 120000).unref();
-  setInterval(() => { refreshGpu().catch(() => {}); }, 30000).unref();
+  setInterval(() => { refreshStaticInfo().catch(() => {}); }, 300000).unref();
+  setInterval(() => { refreshGpu().catch(() => {}); }, 60000).unref();
 
   server.listen(PORT, HOST, () => {
     const ips = lanAddresses();
