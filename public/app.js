@@ -12,6 +12,7 @@ const $$ = (s) => Array.from(document.querySelectorAll(s));
 
 const state = {
   token: sessionStorage.getItem('pc_token') || '',
+  lockedToken: '',
   ws: null,
   wsBackoff: 1000,
   wsIntentionalClose: false,
@@ -77,6 +78,13 @@ function fmtPct(v, digits) {
   if (!Number.isFinite(n)) return '— %';
   return n.toFixed(digits == null ? 0 : digits).replace('.', ',') + ' %';
 }
+/* n'accepte que des data URI images sûres (pochette SMTC / capture locale) */
+function safeImageSrc(v) {
+  if (typeof v !== 'string') return null;
+  if (!/^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/i.test(v)) return null;
+  if (v.length > 2000000) return null;
+  return v;
+}
 function toast(message, type) {
   const box = $('#toasts');
   const el = document.createElement('div');
@@ -109,10 +117,36 @@ $('#modalCancel').addEventListener('click', () => closeModal(false));
 $('#modalConfirm').addEventListener('click', () => closeModal(true));
 $('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') closeModal(false); });
 
+/* ---------- modale second PIN (jamais stockée) ---------- */
+let pinResolve = null;
+function askShellPin(message) {
+  $('#pinModalTitle').textContent = 'Second PIN requis';
+  $('#pinModalMessage').textContent = message || 'Saisissez le second PIN pour autoriser cette action.';
+  $('#pinModalInput').value = '';
+  $('#pinModalError').classList.add('hidden');
+  $('#pinModal').classList.remove('hidden');
+  return new Promise(resolve => { pinResolve = resolve; });
+}
+function closePinModal(value) {
+  $('#pinModal').classList.add('hidden');
+  $('#pinModalInput').value = '';
+  if (pinResolve) { pinResolve(value); pinResolve = null; }
+}
+$('#pinModalCancel').addEventListener('click', () => closePinModal(null));
+$('#pinModalConfirm').addEventListener('click', () => closePinModal($('#pinModalInput').value));
+$('#pinModal').addEventListener('click', (e) => { if (e.target.id === 'pinModal') closePinModal(null); });
+$('#pinModalInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); $('#pinModalConfirm').click(); }
+  if (e.key === 'Escape') { e.preventDefault(); closePinModal(null); }
+});
+
 /* ---------- écrans / session ---------- */
 function showScreen(name) {
+  if (name === 'app') { showAppScreen(); return; }
+  if (name === 'lock') { showLockScreen(); return; }
+  $('#lockScreen').classList.add('hidden');
   $('#login').classList.toggle('hidden', name !== 'login');
-  $('#app').classList.toggle('hidden', name !== 'app');
+  $('#app').classList.add('hidden');
   document.title = name === 'login' ? 'PC Dashboard — Connexion' : 'PC Dashboard';
 }
 function setToken(t) {
@@ -139,7 +173,8 @@ function stopRealtime() {
   setConnStatus('off', 'Déconnecté');
 }
 function handleAuthExpired(message) {
-  const wasLoggedIn = state.token || !$('#app').classList.contains('hidden');
+  const wasLoggedIn = state.token || state.lockedToken || !$('#app').classList.contains('hidden');
+  state.lockedToken = '';
   setToken('');
   stopRealtime();
   showScreen('login');
@@ -152,11 +187,33 @@ function handleAuthExpired(message) {
   setTimeout(() => pin.focus({ preventScroll: true }), 50);
 }
 
+function showLockScreen() {
+  $('#app').classList.add('hidden');
+  $('#lockScreen').classList.remove('hidden');
+  document.title = 'PC Dashboard — Verrouillé';
+  const pin = $('#lockPinInput');
+  if (pin) { pin.value = ''; pin.focus({ preventScroll: true }); }
+}
+function showAppScreen() {
+  $('#login').classList.add('hidden');
+  $('#lockScreen').classList.add('hidden');
+  $('#app').classList.remove('hidden');
+  document.title = 'PC Dashboard';
+}
+function handleLocked() {
+  if (!state.token && !state.lockedToken) { handleAuthExpired('Session verrouillée ou expirée. Reconnectez-vous.'); return; }
+  state.lockedToken = state.lockedToken || state.token;
+  setToken(''); // le token n'est plus en sessionStorage ; il reste en mémoire pour déverrouiller
+  stopRealtime();
+  showLockScreen();
+}
+
 /* ---------- couche API ---------- */
 async function api(path, options) {
   const opts = options || {};
   const headers = Object.assign({}, opts.headers || {});
-  if (state.token) headers['X-Session-Token'] = state.token;
+  const token = opts.token || state.token;
+  if (token) headers['X-Session-Token'] = token;
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
   let res;
   try {
@@ -170,6 +227,10 @@ async function api(path, options) {
   }
   let data = null;
   try { data = await res.json(); } catch (e) { data = null; }
+  if (res.status === 423 && opts.auth !== false) {
+    handleLocked();
+    throw new Error((data && data.message) || 'Session verrouillée. Déverrouillez avec le PIN.');
+  }
   if (res.status === 401 && opts.auth !== false) {
     handleAuthExpired(data && data.message);
     throw new Error((data && data.message) || 'Session expirée.');
@@ -233,12 +294,14 @@ async function login(ev) {
 $('#loginForm').addEventListener('submit', login);
 
 async function logout() {
-  try { await api('/logout', { method: 'POST', auth: false }); } catch (e) { /* on nettoie localement quoi qu'il arrive */ }
+  try { await api('/logout', { method: 'POST', auth: false, token: state.lockedToken || state.token }); } catch (e) { /* on nettoie localement quoi qu'il arrive */ }
+  state.lockedToken = '';
   setToken('');
   stopRealtime();
   showScreen('login');
   setLoginNotice('Vous êtes déconnecté. À bientôt !');
   $('#pinInput').value = '';
+  $('#lockPinInput').value = '';
 }
 $('#logoutBtn').addEventListener('click', logout);
 
@@ -262,15 +325,27 @@ if (retryBanner) {
 }
 
 /* ---------- WebSocket ---------- */
-function connectWS() {
-  if (!state.token) return;
-  state.wsIntentionalClose = false;
-  if (state.ws) { try { state.ws.close(); } catch (e) { /* ignore */ } }
+async function connectWS() {
+  if (!state.token || state.ws || state.wsConnecting) return;
+  state.wsConnecting = true;
+  let ticket;
+  try {
+    const r = await api('/ws/ticket', { method: 'POST' });
+    ticket = r && r.ticket;
+  } catch (e) {
+    state.wsConnecting = false;
+    setConnStatus('offline', 'Reconnexion…');
+    startMonitoringPoll();
+    scheduleReconnect();
+    return;
+  }
+  if (!ticket) { state.wsConnecting = false; return; }
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const url = proto + '//' + location.host + '/ws?token=' + encodeURIComponent(state.token);
+  const url = proto + '//' + location.host + '/ws?ticket=' + encodeURIComponent(ticket);
   let ws;
-  try { ws = new WebSocket(url); } catch (e) { scheduleReconnect(); return; }
+  try { ws = new WebSocket(url); } catch (e) { state.wsConnecting = false; scheduleReconnect(); return; }
   state.ws = ws;
+  state.wsConnecting = false;
   setConnStatus('connecting', 'Connexion…');
   ws.onopen = () => {
     state.wsBackoff = 1000;
@@ -302,7 +377,8 @@ function connectWS() {
     if (state.ws === ws) state.ws = null;
     if (state.wsIntentionalClose) return;
     if (ev.code === 1008) {
-      handleAuthExpired('La session n\'est plus valide (serveur redémarré ou PIN changé). Saisissez le nouveau PIN.');
+      if (state.lockedToken && !state.token) handleLocked();
+      else handleAuthExpired('La session n\'est plus valide (serveur redémarré ou PIN changé). Saisissez le nouveau PIN.');
       return;
     }
     setConnStatus('offline', 'Reconnexion…');
@@ -519,7 +595,7 @@ function renderChartsFromPoints() {
 }
 async function loadHistory(period) {
   try {
-    const r = await api('/api/monitoring/history?period=' + encodeURIComponent(period));
+    const r = await api('/monitoring/history?period=' + encodeURIComponent(period));
     const pts = Array.isArray(r && r.points) ? r.points : [];
     if (!pts.length) { state.historyMode = null; syncPeriodUI(); return; }
     state.historyMode = period;
@@ -858,8 +934,18 @@ $('#procBody').addEventListener('click', async (e) => {
   });
   if (!ok) return;
   btn.disabled = true;
+  let shellPin = null;
+  if (force || pids.length > 1) {
+    if (!state.shellPinConfigured) {
+      toast('SHELL_PIN non configuré : arrêt forcé ou en lot désactivé.', 'error');
+      btn.disabled = false;
+      return;
+    }
+    shellPin = await askShellPin('Arrêt ' + (force ? 'forcé' : 'en lot') + ' de ' + pids.length + ' processus. Saisissez le second PIN.');
+    if (!shellPin) { btn.disabled = false; return; }
+  }
   try {
-    const r = await api('/process/kill', { method: 'POST', body: { pids, force } });
+    const r = await api('/process/kill', { method: 'POST', body: { pids, force, shellPin: shellPin || undefined } });
     toast((r.killed || []).length + ' processus fermé(s).', 'success');
     loadProcesses(true);
   } catch (err) {
@@ -985,11 +1071,13 @@ function renderMedia(data) {
   else { title.textContent = 'Contrôle média Windows'; title.style.display = 'block'; }
   if (data.artist) { artist.textContent = data.artist; artist.style.display = 'block'; }
   else { artist.style.display = 'none'; }
-  if (data.thumbnail) {
-    artwork.src = data.thumbnail;
+  const thumb = safeImageSrc(data.thumbnail);
+  if (thumb) {
+    artwork.src = thumb;
     artwork.style.display = 'block';
     icon.style.display = 'none';
   } else {
+    artwork.removeAttribute('src');
     artwork.style.display = 'none';
     icon.style.display = 'grid';
   }
@@ -1154,7 +1242,7 @@ async function loadKiloStatus() {
     const r = await api('/kilo/status');
     if (r && r.installed) {
       el.classList.remove('warn');
-      el.textContent = 'CLI Kilo détectée sur le PC' + (r.version ? ' (v' + r.version + ')' : '') + '. Les tâches tournent dans F:\\pc-dashboard.';
+      el.textContent = 'CLI Kilo détectée sur le PC' + (r.version ? ' (v' + r.version + ')' : '') + '. Les tâches tournent dans le projet sélectionné.';
     } else {
       el.classList.add('warn');
       el.textContent = 'CLI Kilo introuvable sur le PC : installez-la avec « npm install -g @kilocode/cli ».';
@@ -1372,19 +1460,20 @@ function stopKiloTimer() {
   if (state.kiloTimer) { clearInterval(state.kiloTimer); state.kiloTimer = null; }
 }
 
-async function runKiloCommand(command, timeoutSec, withConfirm) {
+async function runKiloCommand(command, timeoutSec) {
   const cmd = String(command || '').trim();
   if (!cmd) { toast('Écrivez une commande.', 'warn'); return; }
-  if (withConfirm) {
-    const ok = await confirmModal({
-      title: 'Exécuter cette commande ?',
-      message: '« ' + cmd + ' » sera exécutée en PowerShell sur le PC, dans F:\\pc-dashboard. Elle a un accès complet à la machine.',
-      confirmLabel: 'Exécuter', danger: true
-    });
-    if (!ok) return;
-  }
+  const ok = await confirmModal({
+    title: 'Exécuter cette commande ?',
+    message: '« ' + cmd + ' » sera exécutée en PowerShell dans le projet sélectionné, avec un accès complet à la machine.',
+    confirmLabel: 'Exécuter', danger: true
+  });
+  if (!ok) return;
+  if (!state.shellPinConfigured) { toast('SHELL_PIN non configuré : commande shell désactivée.', 'error'); return; }
+  const shellPin = await askShellPin('Commande shell : saisissez le second PIN. Il n est pas stocké.');
+  if (!shellPin) return;
   try {
-    await api('/kilo/command', { method: 'POST', body: { command: cmd, timeoutSec, projectId: state.selectedProjectId || undefined } });
+    await api('/kilo/command', { method: 'POST', body: { command: cmd, timeoutSec, projectId: state.selectedProjectId || undefined, shellPin } });
     toast('Commande lancée : ' + cmd, 'success');
     state.kiloSig = '';
     loadKiloJobs();
@@ -1394,15 +1483,26 @@ async function runKiloCommand(command, timeoutSec, withConfirm) {
 async function runAgentPrompt() {
   const prompt = $('#kiloPrompt').value.trim();
   if (!prompt) { toast('Écrivez un prompt pour l\'agent.', 'warn'); $('#kiloPrompt').focus(); return; }
+  const auto = $('#kiloAuto') && $('#kiloAuto').checked;
+  const needsShell = auto || state.selectedAgent === 'kilo';
+  if (needsShell && !state.shellPinConfigured) {
+    toast('SHELL_PIN non configuré : agent Kilo ou auto-approbation désactivé.', 'error');
+    return;
+  }
+  const body = {
+    prompt,
+    agent: state.selectedAgent,
+    continueSession: $('#kiloContinue') && $('#kiloContinue').checked,
+    auto
+  };
+  if (needsShell) {
+    const shellPin = await askShellPin('Agent ' + state.selectedAgent + ' : saisissez le second PIN. Il n est pas stocké.');
+    if (!shellPin) return;
+    body.shellPin = shellPin;
+  }
   const btn = $('#kiloSendBtn');
   btn.disabled = true;
   try {
-    const body = {
-      prompt,
-      agent: state.selectedAgent,
-      continueSession: $('#kiloContinue') && $('#kiloContinue').checked,
-      auto: $('#kiloAuto') && $('#kiloAuto').checked
-    };
     await api('/agent/prompt', { method: 'POST', body });
     $('#kiloPrompt').value = '';
     toast('Prompt envoyé à ' + state.selectedAgent + '.', 'success');
@@ -1424,10 +1524,10 @@ $('#kiloCmdInput').addEventListener('keydown', (e) => {
 
 /* ---------- actions système & applications ---------- */
 const ACTION_DEFS = {
-  lock: { title: 'Verrouiller le PC ?', message: 'La session Windows sera verrouillée immédiatement.' },
-  sleep: { title: 'Mettre le PC en veille ?', message: 'Le PC passera en veille. Le dashboard ne répondra plus tant qu\'il dort.' },
-  shutdown: { title: 'Éteindre le PC ?', message: 'Arrêt programmé dans 30 secondes. Vous pourrez l\'annuler avec « Annuler l\'arrêt programmé ».', danger: true },
-  restart: { title: 'Redémarrer le PC ?', message: 'Redémarrage programmé dans 30 secondes. Vous pourrez l\'annuler avec « Annuler l\'arrêt programmé ».', danger: true },
+  lock: { title: 'Verrouiller le PC ?', message: 'La session Windows sera verrouillée immédiatement.', shellPin: true },
+  sleep: { title: 'Mettre le PC en veille ?', message: 'Le PC passera en veille. Le dashboard ne répondra plus tant qu\'il dort.', shellPin: true },
+  shutdown: { title: 'Éteindre le PC ?', message: 'Arrêt programmé dans 30 secondes. Vous pourrez l\'annuler avec « Annuler l\'arrêt programmé ».', danger: true, shellPin: true },
+  restart: { title: 'Redémarrer le PC ?', message: 'Redémarrage programmé dans 30 secondes. Vous pourrez l\'annuler avec « Annuler l\'arrêt programmé ».', danger: true, shellPin: true },
   abort: { title: 'Annuler l\'arrêt ?', message: 'L\'arrêt ou le redémarrage programmé sera annulé.' }
 };
 $$('.action-btn[data-action]').forEach(btn => {
@@ -1436,9 +1536,18 @@ $$('.action-btn[data-action]').forEach(btn => {
     if (!def) return;
     const ok = await confirmModal({ title: def.title, message: def.message, confirmLabel: def.danger ? 'Oui, exécuter' : 'Confirmer', danger: !!def.danger });
     if (!ok) return;
+    if (def.shellPin && !state.shellPinConfigured) {
+      toast('SHELL_PIN non configuré : actions destructives désactivées.', 'error');
+      return;
+    }
+    let shellPin = null;
+    if (def.shellPin) {
+      shellPin = await askShellPin('Action système : saisissez le second PIN. Il n est pas stocké.');
+      if (!shellPin) return;
+    }
     btn.disabled = true;
     try {
-      await api('/action', { method: 'POST', body: { action: btn.dataset.action } });
+      await api('/action', { method: 'POST', body: { action: btn.dataset.action, shellPin: shellPin || undefined } });
       toast('Action « ' + def.title.replace(' ?', '') + ' » envoyée au PC.', 'success');
     } catch (e) { toast(e.message, 'error'); }
     finally { btn.disabled = false; }
@@ -1557,13 +1666,15 @@ async function captureScreenshot() {
       return;
     }
     const r = await api('/screenshot');
+    const imgSrc = safeImageSrc(r.data.image);
+    if (!imgSrc) { toast('Capture refusée : format d image non autorisé.', 'error'); return; }
     const img = $('#screenshotImg');
     const result = $('#screenshotResult');
     const blackMsg = $('#screenshotBlackMsg');
-    img.src = r.data.image;
+    img.src = imgSrc;
     result.classList.remove('hidden');
     blackMsg.classList.add('hidden');
-    const black = await isImageBlack(r.data.image, 15);
+    const black = await isImageBlack(imgSrc, 15);
     if (black) blackMsg.classList.remove('hidden');
     toast('Capture d\'ecran recue.', 'success');
   } catch (e) {
@@ -1593,32 +1704,39 @@ function stopInactivityTimer() {
 function lockInterface() {
   if (state.isLocked) return;
   state.isLocked = true;
-  try { api('/api/lock', { method: 'POST', auth: false }); } catch (e) { /* le serveur verrouille quand meme localement */ }
+  const token = state.token;
+  state.lockedToken = token;
+  setToken('');
+  try { api('/lock', { method: 'POST', auth: false, token }); } catch (e) { /* verrou local de toute façon */ }
   stopRealtime();
-  $('#app').classList.add('hidden');
-  $('#lockScreen').classList.remove('hidden');
+  showLockScreen();
   state.lastActivity = Date.now();
-  $('#lockPinInput').value = '';
-  $('#lockError').textContent = '';
-  setTimeout(() => $('#lockPinInput').focus({ preventScroll: true }), 50);
 }
 async function unlockInterface(pin) {
+  const token = state.lockedToken || state.token;
+  if (!token) {
+    $('#lockError').textContent = 'Session indisponible. Rechargez la page et reconnectez-vous.';
+    return false;
+  }
   try {
-    const r = await api('/api/unlock', { method: 'POST', body: { pin } });
-    if (!r.ok) {
-      $('#lockError').textContent = r.data && r.data.message ? r.data.message : 'PIN incorrect.';
-      $('#lockPinInput').select();
-      return false;
-    }
+    await api('/unlock', { method: 'POST', body: { pin }, token, auth: false });
+    state.lockedToken = '';
+    setToken(token);
     state.isLocked = false;
-    $('#lockScreen').classList.add('hidden');
-    $('#app').classList.remove('hidden');
     stopInactivityTimer();
     startInactivityTimer();
-    initApp();
+    initApp({ refresh: true });
     return true;
   } catch (e) {
-    $('#lockError').textContent = 'Serveur inaccessible.';
+    if (e.status === 401) {
+      state.lockedToken = '';
+      setToken('');
+      stopRealtime();
+      handleAuthExpired('Session expirée ou PIN changé. Reconnectez-vous.');
+      return false;
+    }
+    $('#lockError').textContent = (e.data && (e.data.message || e.data.error)) || 'PIN incorrect.';
+    $('#lockPinInput').select();
     return false;
   }
 }
@@ -1635,11 +1753,12 @@ function trackActivity() {
 }
 
 /* ---------- initialisation ---------- */
-function initApp() {
-  showScreen('app');
+function initApp(opts) {
+  const refresh = !!(opts && opts.refresh);
+  showAppScreen();
   trackActivity();
   $('#hostChip').textContent = location.hostname + (location.port ? ':' + location.port : '');
-  if (state.appInitialized) {
+  if (state.appInitialized && !refresh) {
     connectWS();
     ensureCharts();
     return;
@@ -1683,6 +1802,12 @@ async function boot() {
     await api('/me', { auth: false });
     initApp();
   } catch (e) {
+    if (e.status === 423) {
+      state.lockedToken = state.token;
+      setToken('');
+      showLockScreen();
+      return;
+    }
     setToken('');
     showScreen('login');
     const unreachable = /inaccessible/i.test(e.message || '');

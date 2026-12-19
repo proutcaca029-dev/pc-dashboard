@@ -11,19 +11,10 @@
 <link rel="manifest" href="/manifest.json">
 <link rel="apple-touch-icon" href="/icon-192.png">
 <link rel="icon" type="image/png" href="/icon-192.png">
+<link rel="icon" type="image/png" href="/logo.png" sizes="512x512">
 <title>PC Dashboard</title>
-<script>
-  (function () {
-    try {
-      var saved = localStorage.getItem('pc_dashboard_theme');
-      var theme = (saved === 'light' || saved === 'dark') ? saved : (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
-      document.documentElement.setAttribute('data-theme', theme);
-      var meta = document.querySelector('meta[name="theme-color"]');
-      if (meta) meta.setAttribute('content', theme === 'light' ? '#f2f5f9' : '#0b0e14');
-    } catch (e) {}
-  })();
-</script>
-<script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="/theme-init.js"></script>
+<script defer src="/vendor/chart.umd.min.js"></script>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -503,7 +494,7 @@
             <div id="agentSettings" class="muted small-text">Agent sélectionné : Kilo (local)</div>
             <div id="shellPinWarning" class="alert warn hidden" role="alert">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.3 3.9L2.4 17.4A2 2 0 0 0 4.1 20.4h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
-              <div><strong>Commande shell libre non protégée par un second PIN</strong><span>Définissez SHELL_PIN dans le fichier .env du PC pour exiger un second PIN sur les commandes shell libres et l'auto-approbation.</span></div>
+              <div><strong>SHELL_PIN absent : actions sensibles desactivées</strong><span>Définissez SHELL_PIN dans le fichier .env du PC pour réactiver les commandes shell, l'auto-approbation et les actions destructives (second PIN demandé à chaque exécution).</span></div>
             </div>
 
             <div class="field">
@@ -569,7 +560,7 @@
               </select>
               <button id="kiloCmdBtn" class="btn btn-danger" type="button">Exécuter</button>
             </div>
-            <p class="muted small-text">Les commandes prédéfinies partent sans confirmation ; une commande libre demande confirmation. <kbd>Ctrl</kbd>+<kbd>Entrée</kbd> pour exécuter.</p>
+            <p class="muted small-text">Toute commande shell demande confirmation et le second PIN (saisie à chaque exécution, jamais stockée). <kbd>Ctrl</kbd>+<kbd>Entrée</kbd> pour exécuter.</p>
           </div>
         </div>
 
@@ -655,8 +646,8 @@
               <div><strong>Confidentialite</strong><span>La capture inclut tout ce qui s'affiche a l'ecran. Si la session Windows est verrouillee, l'image peut etre noire.</span></div>
             </div>
             <button id="screenshotBtn" class="btn btn-primary" type="button">Capturer l'ecran</button>
-            <div id="screenshotResult" class="screenshot-result hidden" style="margin-top:1rem;">
-              <img id="screenshotImg" src="" alt="Capture d'ecran" style="max-width:100%; border:1px solid var(--line); border-radius:8px; display:block; margin:auto;">
+            <div id="screenshotResult" class="screenshot-result hidden">
+              <img id="screenshotImg" class="screenshot-img" src="" alt="Capture d'ecran">
               <p id="screenshotBlackMsg" class="muted small-text hidden">L'image est noire : la session Windows est probablement verrouillee.</p>
             </div>
           </div>
@@ -716,6 +707,21 @@
       <span>Actions</span>
     </button>
   </nav>
+</div>
+
+<!-- ===== Modale second PIN ===== -->
+<div id="pinModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="pinModalTitle" aria-describedby="pinModalMessage">
+  <div class="modal-card">
+    <h3 id="pinModalTitle">Second PIN requis</h3>
+    <p id="pinModalMessage">Saisissez le second PIN pour autoriser cette action.</p>
+    <input type="password" id="pinModalInput" class="modal-input" autocomplete="off" spellcheck="false"
+           placeholder="Second PIN" aria-label="Second PIN">
+    <p id="pinModalError" class="error hidden" role="alert"></p>
+    <div class="modal-actions">
+      <button id="pinModalCancel" class="btn btn-ghost" type="button">Annuler</button>
+      <button id="pinModalConfirm" class="btn btn-primary" type="button">Valider</button>
+    </div>
+  </div>
 </div>
 
 <!-- ===== Modale de confirmation ===== -->

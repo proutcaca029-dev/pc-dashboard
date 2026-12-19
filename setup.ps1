@@ -1,61 +1,110 @@
-# Script d'installation initiale du PC Dashboard.
-# Double-clic sur setup.ps1, ou : powershell -ExecutionPolicy Bypass -File .\setup.ps1
-# Après le setup : npm start
+param(
+  [switch]$HardenAcl,
+  [switch]$KeepSecrets,
+  [switch]$SkipInstall
+)
 
 $ErrorActionPreference = 'Stop'
 $Root = $PSScriptRoot
+$EnvFile = Join-Path $Root '.env'
+$ExampleFile = Join-Path $Root '.env.example'
+$LogDir = Join-Path $Root 'logs'
 
-function Write-Ok($t) { Write-Host '  [OK] ' + $t -ForegroundColor Green }
-function Write-Err($t) { Write-Host '  [X] ' + $t -ForegroundColor Red }
-function Write-Warn($t) { Write-Host '  [!] ' + $t -ForegroundColor Yellow }
+New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
+
+function New-RandomDigits([int]$count) {
+  $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+  $bytes = New-Object byte[] $count
+  try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+  return -join ($bytes | ForEach-Object { $_ % 10 })
+}
+
+function New-RandomAlnum([int]$count) {
+  $chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
+  $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+  $bytes = New-Object byte[] $count
+  try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+  return -join ($bytes | ForEach-Object { $chars[$_ % $chars.Length] })
+}
+
+function Test-WeakPin([string]$p) {
+  if ([string]::IsNullOrWhiteSpace($p)) { return $true }
+  if ($p -eq '1234') { return $true }
+  if ($p.Length -lt 6) { return $true }
+  if ($p -match '^\d+$' -and $p.Length -lt 8) { return $true }
+  return $false
+}
+
+if (-not (Test-Path -LiteralPath $EnvFile)) {
+  Copy-Item -LiteralPath $ExampleFile -Destination $EnvFile
+  Write-Host '.env cree depuis .env.example'
+}
+
+$lines = Get-Content -LiteralPath $EnvFile
+$pinLine = $lines | Where-Object { $_ -match '^\s*PIN=' } | Select-Object -First 1
+$shellLine = $lines | Where-Object { $_ -match '^\s*SHELL_PIN=' } | Select-Object -First 1
+$currentPin = if ($pinLine) { ($pinLine -split '=', 2)[1] } else { '' }
+$currentShell = if ($shellLine) { ($shellLine -split '=', 2)[1] } else { '' }
+
+$newPin = $null
+$newShell = $null
+if (-not $KeepSecrets) {
+  if (Test-WeakPin $currentPin) { $newPin = New-RandomDigits 8 }
+  if ([string]::IsNullOrWhiteSpace($currentShell) -or $currentShell.Length -lt 12) { $newShell = New-RandomAlnum 24 }
+}
+
+$out = foreach ($line in $lines) {
+  if ($line -match '^\s*PIN=') {
+    if ($newPin) { "PIN=$newPin" } else { $line }
+  } elseif ($line -match '^\s*SHELL_PIN=') {
+    if ($newShell) { "SHELL_PIN=$newShell" } else { $line }
+  } else {
+    $line
+  }
+}
+if (-not $pinLine) { $out += "PIN=" + ($(if ($newPin) { $newPin } else { New-RandomDigits 8 })) }
+if (-not $shellLine) { $out += "SHELL_PIN=" + ($(if ($newShell) { $newShell } else { New-RandomAlnum 24 })) }
+[System.IO.File]::WriteAllLines($EnvFile, [string[]]$out, (New-Object System.Text.UTF8Encoding($false)))
 
 Write-Host ''
-Write-Host '== PC Dashboard — installation ==' -ForegroundColor Cyan
-Write-Host 'Dossier : ' + $Root
+Write-Host 'Cree/mis a jour .env :'
+if ($newPin) { Write-Host ('  PIN       : ' + $newPin) } else { Write-Host '  PIN       : conserve (deja fort)' }
+if ($newShell) { Write-Host '  SHELL_PIN : regenerate (24 caracteres)' } else { Write-Host '  SHELL_PIN : conserve (deja defini)' }
+if (-not $KeepSecrets) {
+  Write-Host '  Ces valeurs ne sont pas commitees et ne doivent pas etre envoyees dans un ticket.'
+}
 Write-Host ''
 
-# 1. Node.js
-$nodeCmd = Get-Command node -ErrorAction SilentlyContinue
-$npmCmd = Get-Command npm -ErrorAction SilentlyContinue
-if (-not $nodeCmd) {
-  Write-Err 'Node.js introuvable. Installez-le depuis https://nodejs.org (LTS) puis relancez.'
-  exit 1
-}
-if (-not $npmCmd) {
-  Write-Err 'npm introuvable. Réinstallez Node.js et relancez.'
-  exit 1
-}
-Write-Ok "Node.js : $((& node --version 2>$null) -join '')"
-
-# 2. Dépendances
-Write-Host ''
-Write-Host 'Installation des dépendances npm...' -ForegroundColor White
-npm install --no-audit --no-fund
-if ($LASTEXITCODE -ne 0) {
-  Write-Err "Echec de 'npm install'. Verifiez votre connexion Internet et relancez."
-  exit 1
-}
-Write-Ok 'Dependances installees.'
-
-# 3. Fichier .env
-if (-not (Test-Path '.env')) {
-  if (-not (Test-Path '.env.example')) {
-    Write-Err '.env.example introuvable.'
+if (-not $SkipInstall) {
+  $nodeOut = & node --version 2>$null
+  $nodeVer = ($nodeOut -replace '^v', '')
+  if ([version]$nodeVer -lt [version]'20.0.0') {
+    Write-Error 'Node.js 20+ requis (detecte: ' + $nodeVer + '). Mise a jour Node avant de continuer.'
     exit 1
   }
-  Copy-Item '.env.example' '.env'
-  $pin = Get-Random -Minimum 1000 -Maximum 9999
-  (Get-Content '.env' -Raw) -replace '^PIN=.*$', ('PIN=' + $pin) | Set-Content '.env' -Encoding utf8
-  Write-Host ''
-  Write-Host '   >>> PIN genere : ' + $pin + '  (noter ce PIN)' -ForegroundColor Yellow
-  Write-Host '   >>> Vous pouvez le changer plus tard dans .env' -ForegroundColor Yellow
-} else {
-  Write-Ok '.env existe deja (configuration conservee).'
+  if (Test-Path -LiteralPath (Join-Path $Root 'package-lock.json')) {
+    Write-Host 'Installation exacte depuis package-lock.json (npm ci)...'
+    npm ci --no-audit --no-fund
+  } else {
+    Write-Host 'Installation des dependances (npm install)...'
+    npm install --no-audit --no-fund
+  }
+  if ($LASTEXITCODE -ne 0) { Write-Error 'Installation npm en echec (' + $LASTEXITCODE + ').'; exit 1 }
+  Write-Host 'Audit des dependances (critiques) :'
+  npm audit --omit=dev --audit-level=critical 2>&1 | ForEach-Object { Write-Host $_ }
+  if ($LASTEXITCODE -ne 0) { Write-Warning 'Des vulnerabilites critiques/elevees ont ete detectees par npm audit. Corrigez avant demarrage.' }
 }
 
-Write-Host ''
-Write-Host 'Pour demarrer le serveur :' -ForegroundColor White
-Write-Host '  npm start' -ForegroundColor Green
-Write-Host ''
-Write-Host 'Attention : n exposez jamais ce serveur hors de votre reseau local.' -ForegroundColor Yellow
-Write-Host ''
+if ($HardenAcl) {
+  $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+  $admins = 'BUILTIN\Administrators'
+  icacls $EnvFile /inheritance:r /grant:r "${me}:(F)" "SYSTEM:(F)" "${admins}:(RX)" | Out-Null
+  icacls $LogDir /inheritance:r /grant:r "${me}:(M)" "SYSTEM:(M)" "${admins}:(RX)" | Out-Null
+  Get-ChildItem -LiteralPath $LogDir -File | ForEach-Object {
+    icacls $_.FullName /inheritance:r /grant:r "${me}:(M)" "SYSTEM:(M)" "${admins}:(RX)" | Out-Null
+  }
+  Write-Host 'ACLS durciees sur .env et logs/ (utilisateur courant + SYSTEM + Administrators).'
+  Write-Host 'Si le dashboard tourne comme un autre compte de service, executez setup.ps1 avec ce compte ou ajustez les ACL.'
+}
+
+Write-Host 'Termine. Demarrez avec: .\start.ps1'

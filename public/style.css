@@ -386,3 +386,7 @@ th[aria-sort="ascending"] .sort-ind,th[aria-sort="descending"] .sort-ind{color:v
 .core-row .mono{min-width:44px}
 .core-row .metric-value{min-width:48px}
 .core-row .mini-bar{flex:1;min-width:60px;max-width:200px}
+
+.screenshot-result{margin-top:1rem}
+.screenshot-img{max-width:100%;border:1px solid var(--line);border-radius:8px;display:block;margin:auto}
+.modal-input{margin:0 0 8px}

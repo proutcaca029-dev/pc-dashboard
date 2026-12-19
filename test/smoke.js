@@ -2,14 +2,17 @@
 /* Test fumée bout-en-bout : démarre le serveur sur un port dédié avec un PIN
    de test, puis vérifie login (bon/mauvais PIN, PIN numérique), session,
    monitoring, processus, WebSocket authentifié, volume. Code de sortie != 0 si échec. */
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
+const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const WebSocket = require('ws');
 
 const PORT = 3199;
 const BASE = 'http://127.0.0.1:' + PORT;
-const PIN = '9876';
+const PIN = '98765432';
+const SHELL_PIN = 'shell-test-987654';
+const auxChildren = [];
 let failures = 0;
 
 function check(name, cond, detail) {
@@ -18,15 +21,13 @@ function check(name, cond, detail) {
 }
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
-async function req(method, p, body, token) {
-  const res = await fetch(BASE + p, {
-    method,
-    headers: Object.assign(
-      body !== undefined ? { 'Content-Type': 'application/json' } : {},
-      token ? { 'X-Session-Token': token } : {}
-    ),
-    body: body !== undefined ? JSON.stringify(body) : undefined
-  });
+async function req(method, p, body, token, shellPin) {
+  const headers = Object.assign(
+    body !== undefined ? { 'Content-Type': 'application/json' } : {},
+    token ? { 'X-Session-Token': token } : {}
+  );
+  if (shellPin) headers['X-Shell-Pin'] = shellPin;
+  const res = await fetch(BASE + p, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined });
   let data = null;
   try { data = await res.json(); } catch (e) { data = null; }
   return { status: res.status, data };
@@ -42,6 +43,40 @@ async function waitHealth(child) {
   throw new Error('Timeout en attente du serveur de test');
 }
 
+async function reqAux(port, method, p, body, token, shellPin) {
+  const headers = Object.assign(
+    body !== undefined ? { 'Content-Type': 'application/json' } : {},
+    token ? { 'X-Session-Token': token } : {}
+  );
+  if (shellPin) headers['X-Shell-Pin'] = shellPin;
+  const res = await fetch('http://127.0.0.1:' + port + p, {
+    method, headers, body: body !== undefined ? JSON.stringify(body) : undefined
+  });
+  let data = null;
+  try { data = await res.json(); } catch (e) { data = null; }
+  return { status: res.status, data };
+}
+
+async function waitHealthPort(port, child) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < 20000) {
+    if (child.exitCode !== null) throw new Error('Serveur auxiliaire arrêté prématurément (code ' + child.exitCode + ')');
+    try { const r = await reqAux(port, 'GET', '/api/health'); if (r.status === 200) return; } catch (e) { /* pas encore prêt */ }
+    await sleep(300);
+  }
+  throw new Error('Timeout en attente du serveur auxiliaire');
+}
+
+function startAux(extraEnv, port) {
+  const child = spawn(process.execPath, [path.join(__dirname, '..', 'server', 'index.js')], {
+    cwd: os.tmpdir(),
+    env: Object.assign({}, process.env, { PORT: String(port), HOST: '127.0.0.1', ...extraEnv }),
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  child.stderr.on('data', d => process.stderr.write('[aux!] ' + d));
+  return child;
+}
+
 function killTree(pid) {
   return new Promise(resolve => {
     const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
@@ -55,7 +90,7 @@ async function main() {
   const serverFile = path.join(__dirname, '..', 'server', 'index.js');
   const child = spawn(process.execPath, [serverFile], {
     cwd: os.tmpdir(), /* prouve que le .env est chargé via un chemin absolu */
-    env: Object.assign({}, process.env, { PORT: String(PORT), HOST: '127.0.0.1', PIN }),
+    env: Object.assign({}, process.env, { PORT: String(PORT), HOST: '127.0.0.1', PIN, SHELL_PIN }),
     stdio: ['ignore', 'pipe', 'pipe']
   });
   child.stdout.on('data', d => process.stdout.write('[serveur] ' + d));
@@ -73,6 +108,26 @@ async function main() {
 
     const noAuth = await req('GET', '/api/me');
     check('me sans token -> 401', noAuth.status === 401 && noAuth.data && noAuth.data.error === 'non_authentifie', JSON.stringify(noAuth));
+
+    // Fail-closed : toutes les routes /api sensibles exigent un token.
+    const protectedCalls = [
+      ['GET', '/api/config', undefined],
+      ['GET', '/api/projects', undefined],
+      ['GET', '/api/audit', undefined],
+      ['POST', '/api/kilo/command', { command: 'Write-Output x' }],
+      ['POST', '/api/agent/prompt', { prompt: 'x', agent: 'kilo' }],
+      ['POST', '/api/action', { action: 'shutdown' }],
+      ['POST', '/api/process/kill', { pid: 12345, force: true }],
+      ['POST', '/api/apps/launch', { command: 'calc.exe' }],
+      ['POST', '/api/screenshot', {}],
+      ['POST', '/api/ws/ticket', {}]
+    ];
+    for (const [m, p, b] of protectedCalls) {
+      const r = await req(m, p, b);
+      check('auth fail-closed ' + m + ' ' + p + ' -> 401', r.status === 401 && r.data && r.data.error === 'non_authentifie', JSON.stringify(r));
+    }
+    const unlockNoToken = await req('POST', '/api/unlock', { pin: PIN });
+    check('unlock sans token -> 401', unlockNoToken.status === 401, JSON.stringify(unlockNoToken));
 
     const bad = await req('POST', '/api/login', { pin: '0000' });
     check('login mauvais PIN -> 401 pin_invalide', bad.status === 401 && bad.data.error === 'pin_invalide' &&
@@ -92,9 +147,10 @@ async function main() {
     check('me avec token -> ok + hostname', me.status === 200 && me.data.ok === true && !!me.data.hostname, JSON.stringify(me.data));
 
     let mon = null;
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 40; i++) {
       mon = await req('GET', '/api/monitoring', undefined, token);
-      if (mon.status === 200) break;
+      if (mon.status === 200 && mon.data && Array.isArray(mon.data.net) && mon.data.net.length > 0 &&
+        mon.data.ram && mon.data.ram.available > 0) break;
       await sleep(500);
     }
     check('monitoring -> 200', mon.status === 200, JSON.stringify(mon));
@@ -102,7 +158,8 @@ async function main() {
       check('monitoring.cpu.usage numérique', typeof mon.data.cpu.usage === 'number');
       check('monitoring.cpu.perCore tableau', Array.isArray(mon.data.cpu.perCore) && mon.data.cpu.perCore.length >= 1);
       check('monitoring.ram.total > 0', mon.data.ram.total > 0);
-      check('monitoring.net tableau', Array.isArray(mon.data.net));
+      check('monitoring.ram.available > 0', mon.data.ram.available > 0);
+      check('monitoring.net non vide (worker métriques)', Array.isArray(mon.data.net) && mon.data.net.length > 0);
       check('monitoring.disks tableau', Array.isArray(mon.data.disks));
     }
 
@@ -114,7 +171,7 @@ async function main() {
 
     const protectedGroup = (procs.data || []).find(p => p.protected);
     if (protectedGroup) {
-      const killProtected = await req('POST', '/api/process/kill', { pids: protectedGroup.pids, force: true }, token);
+      const killProtected = await req('POST', '/api/process/kill', { pids: protectedGroup.pids, force: true }, token, SHELL_PIN);
       check('kill processus protégé -> 403 sans fermer', killProtected.status === 403 && (killProtected.data.killed || []).length === 0, JSON.stringify(killProtected));
     } else {
       check('kill processus protégé (aucun groupe protégé exposé)', false, 'aucun processus marqué protected');
@@ -122,9 +179,13 @@ async function main() {
     const killInvalid = await req('POST', '/api/process/kill', { pid: -3 }, token);
     check('kill PID invalide -> 400', killInvalid.status === 400, JSON.stringify(killInvalid));
 
-    // WebSocket authentifié (nouveau PIN applicatif)
+    // WebSocket : ticket a usage unique (le token de session ne circulate pas dans l'URL)
+    const ticketRes = await req('POST', '/api/ws/ticket', {}, token);
+    check('ticket WS -> 200 + ticket', ticketRes.status === 200 && ticketRes.data.ok === true && typeof ticketRes.data.ticket === 'string' && ticketRes.data.ticket.length >= 32, JSON.stringify(ticketRes));
+    const wsTicket = ticketRes.data.ticket;
+
     const stats = await new Promise((resolve) => {
-      const ws = new WebSocket('ws://127.0.0.1:' + PORT + '/ws?token=' + token);
+      const ws = new WebSocket('ws://127.0.0.1:' + PORT + '/ws?ticket=' + encodeURIComponent(wsTicket));
       const timer = setTimeout(() => { try { ws.close(); } catch (e) {} resolve(null); }, 12000);
       ws.on('message', (data) => {
         try {
@@ -134,17 +195,51 @@ async function main() {
       });
       ws.on('error', () => { clearTimeout(timer); resolve(null); });
     });
-    check('WebSocket avec token -> stats temps réel', !!stats && typeof stats.cpu.usage === 'number', stats ? JSON.stringify(stats.cpu) : 'aucun message');
+    check('WebSocket avec ticket -> stats temps réel', !!stats && typeof stats.cpu.usage === 'number', stats ? JSON.stringify(stats.cpu) : 'aucun message');
+
+    // Ticket a usage unique : la reutilisation est refusee.
+    const wsReused = await new Promise((resolve) => {
+      const ws = new WebSocket('ws://127.0.0.1:' + PORT + '/ws?ticket=' + encodeURIComponent(wsTicket));
+      const timer = setTimeout(() => { try { ws.close(); } catch (e) {} resolve(false); }, 8000);
+      ws.on('close', (code) => { clearTimeout(timer); resolve(code === 1008); });
+      ws.on('error', () => { /* le close suit */ });
+    });
+    check('WebSocket ticket reutilise -> rejet (1008)', wsReused === true);
+
+    // Lock serveur : ferme proprement les sockets du token.
+    const lockTicketRes = await req('POST', '/api/ws/ticket', {}, token);
+    const lockWsCode = await new Promise((resolve) => {
+      const ws = new WebSocket('ws://127.0.0.1:' + PORT + '/ws?ticket=' + encodeURIComponent(lockTicketRes.data.ticket));
+      const timer = setTimeout(() => { try { ws.close(); } catch (e) {} resolve(null); }, 5000);
+      ws.on('open', () => {
+        ws.on('close', (code) => { clearTimeout(timer); resolve(code); });
+        setTimeout(() => {
+          req('POST', '/api/lock', {}, token).then(() => {
+            setTimeout(() => { try { ws.close(); } catch (e) {} resolve(null); }, 3000);
+          });
+        }, 300);
+      });
+      ws.on('error', () => { /* le close suit */ });
+    });
+    check('lock ferme le WebSocket -> 1008', lockWsCode === 1008, 'code=' + lockWsCode);
+    await req('POST', '/api/unlock', { pin: PIN }, token);
 
     const wsRefused = await new Promise((resolve) => {
       const ws = new WebSocket('ws://127.0.0.1:' + PORT + '/ws');
       const timer = setTimeout(() => { try { ws.close(); } catch (e) {} resolve(false); }, 8000);
-      /* L'event 'open' peut arriver juste avant le close 1008 du serveur :
-         seul le code de fermeture fait foi. */
       ws.on('close', (code) => { clearTimeout(timer); resolve(code === 1008); });
       ws.on('error', () => { /* le close suit */ });
     });
-    check('WebSocket sans token -> rejeté (1008)', wsRefused === true);
+    check('WebSocket sans ticket -> rejeté (1008)', wsRefused === true);
+
+    const originTicket = await req('POST', '/api/ws/ticket', {}, token);
+    const wsBadOrigin = await new Promise((resolve) => {
+      const ws = new WebSocket('ws://127.0.0.1:' + PORT + '/ws?ticket=' + encodeURIComponent(originTicket.data.ticket), { headers: { Origin: 'http://evil.example' } });
+      const timer = setTimeout(() => { try { ws.close(); } catch (e) {} resolve(null); }, 8000);
+      ws.on('close', (code) => { clearTimeout(timer); resolve(code); });
+      ws.on('error', () => { /* le close suit */ });
+    });
+    check('WebSocket Origin evil -> rejeté (1008)', wsBadOrigin === 1008, 'code=' + wsBadOrigin);
 
     const vol = await req('POST', '/api/media', { action: 'getvol' }, token);
     check('volume réel (CoreAudio) -> 0..100', vol.status === 200 && typeof vol.data.volume === 'number' &&
@@ -187,19 +282,63 @@ async function main() {
     const badAction = await req('POST', '/api/media', { action: 'inexistante' }, token);
     check('media action inconnue -> 400', badAction.status === 400 && badAction.data.error === 'action_inconnue', JSON.stringify(badAction));
 
+    // Capture d'écran : test direct du script PowerShell (signature PNG, taille reelle).
+    try {
+      const shotB64 = execFileSync('powershell.exe', [
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+        path.join(__dirname, '..', 'server', 'screenshot.ps1')
+      ], { encoding: 'utf8', timeout: 20000, maxBuffer: 20 * 1024 * 1024 }).trim();
+      const shotBuf = Buffer.from(shotB64, 'base64');
+      const shotPng = shotBuf.length > 8 && shotBuf[0] === 0x89 && shotBuf[1] === 0x50 &&
+        shotBuf[2] === 0x4e && shotBuf[3] === 0x47;
+      check('screenshot.ps1 -> PNG valide (>10 Ko)', shotPng && shotBuf.length > 10000, 'bytes=' + shotBuf.length + ' png=' + shotPng);
+    } catch (e) {
+      check('screenshot.ps1 -> PNG valide (>10 Ko)', false, String(e.message).split('\n')[0]);
+    }
+
     // Kilo distant : statut CLI, validations, job commande réel, arrêt de tâche.
     // (Pas de vrai prompt « kilo run » ici : appel modèle réel, testé à part.)
     const kiloStatus = await req('GET', '/api/kilo/status', undefined, token);
     check('kilo status -> installed booléen', kiloStatus.status === 200 && kiloStatus.data.ok === true &&
       typeof kiloStatus.data.installed === 'boolean', JSON.stringify(kiloStatus.data));
 
+    // Kilo : second PIN obligatoire sur /api/kilo/command (même sans confirm)
+    const noCmdNoPin = await req('POST', '/api/kilo/command', { command: 'Write-Output x' }, token);
+    check('kilo commande sans second PIN -> 401', noCmdNoPin.status === 401 && noCmdNoPin.data.error === 'shell_pin_requis', JSON.stringify(noCmdNoPin));
+    const badShell = await req('POST', '/api/kilo/command', { command: 'Write-Output x' }, token, 'mauvais');
+    check('kilo commande second PIN mauvais -> 401', badShell.status === 401 && badShell.data.error === 'shell_pin_invalide', JSON.stringify(badShell));
+
+    const projTraversal = await req('POST', '/api/kilo/command', { command: 'Write-Output x', projectId: '../../..' }, token, SHELL_PIN);
+    check('kilo projet inconnu/traversal -> 400 projet_invalide', projTraversal.status === 400 && projTraversal.data.error === 'projet_invalide', JSON.stringify(projTraversal));
+    const projAbsolute = await req('POST', '/api/kilo/command', { command: 'Write-Output x', projectId: 'C:\\Windows' }, token, SHELL_PIN);
+    check('kilo chemin absolu non configure -> 400', projAbsolute.status === 400 && projAbsolute.data.error === 'projet_invalide', JSON.stringify(projAbsolute));
+
     const noPrompt = await req('POST', '/api/kilo/prompt', { prompt: '   ' }, token);
-    check('kilo prompt vide -> 400', noPrompt.status === 400 && noPrompt.data.error === 'prompt_requis', JSON.stringify(noPrompt));
+    check('kilo prompt sans second PIN -> 401', noPrompt.status === 401 && noPrompt.data.error === 'shell_pin_requis', JSON.stringify(noPrompt));
+    const noPromptWithPin = await req('POST', '/api/kilo/prompt', { prompt: '   ' }, token, SHELL_PIN);
+    check('kilo prompt vide (avec second PIN) -> 400', noPromptWithPin.status === 400 && noPromptWithPin.data.error === 'prompt_requis', JSON.stringify(noPromptWithPin));
 
-    const noCmd = await req('POST', '/api/kilo/command', { command: '' }, token);
-    check('kilo commande vide -> 400', noCmd.status === 400 && noCmd.data.error === 'commande_requise', JSON.stringify(noCmd));
+    const noCmd = await req('POST', '/api/kilo/command', { command: '' }, token, SHELL_PIN);
+    check('kilo commande vide (avec second PIN) -> 400', noCmd.status === 400 && noCmd.data.error === 'commande_requise', JSON.stringify(noCmd));
 
-    const echo = await req('POST', '/api/kilo/command', { command: 'Write-Output bonjour-dashboard', timeoutSec: 30 }, token);
+    const agentKiloNoPin = await req('POST', '/api/agent/prompt', { prompt: 'x', agent: 'kilo', auto: false }, token);
+    check('agent kilo manuel sans second PIN -> 401', agentKiloNoPin.status === 401 && agentKiloNoPin.data.error === 'shell_pin_requis', JSON.stringify(agentKiloNoPin));
+    const agentAutoNoPin = await req('POST', '/api/agent/prompt', { prompt: 'x', agent: 'claude', auto: true }, token);
+    check('agent auto sans second PIN -> 401', agentAutoNoPin.status === 401 && agentAutoNoPin.data.error === 'shell_pin_requis', JSON.stringify(agentAutoNoPin));
+    const agentAutoWithPin = await req('POST', '/api/agent/prompt', { prompt: 'x', agent: 'claude', auto: true }, token, SHELL_PIN);
+    check('agent auto avec second PIN passe le gating -> 400 (non implemente/clé manquante)', agentAutoWithPin.status === 400 && (agentAutoWithPin.data.error === 'non_implemente' || agentAutoWithPin.data.error === 'cle_api_manquante'), JSON.stringify(agentAutoWithPin));
+
+    const actionNoPin = await req('POST', '/api/action', { action: 'shutdown' }, token);
+    check('action shutdown sans second PIN -> 401 (non executee)', actionNoPin.status === 401 && actionNoPin.data.error === 'shell_pin_requis', JSON.stringify(actionNoPin));
+    const actionBogus = await req('POST', '/api/action', { action: 'inexistante' }, token);
+    check('action inconnue -> 400 avant second PIN', actionBogus.status === 400 && actionBogus.data.error === 'action_inconnue', JSON.stringify(actionBogus));
+
+    const killForceNoPin = await req('POST', '/api/process/kill', { pid: 12345, force: true }, token);
+    check('kill force sans second PIN -> 401', killForceNoPin.status === 401 && killForceNoPin.data.error === 'shell_pin_requis', JSON.stringify(killForceNoPin));
+    const killBatchNoPin = await req('POST', '/api/process/kill', { pids: [12345, 12346] }, token);
+    check('kill lot sans second PIN -> 401', killBatchNoPin.status === 401 && killBatchNoPin.data.error === 'shell_pin_requis', JSON.stringify(killBatchNoPin));
+
+    const echo = await req('POST', '/api/kilo/command', { command: 'Write-Output bonjour-dashboard', timeoutSec: 30 }, token, SHELL_PIN);
     check('kilo commande echo -> 202 + id', echo.status === 202 && echo.data.ok === true && !!echo.data.id, JSON.stringify(echo));
     let echoJob = null;
     for (let i = 0; i < 40 && echo.data && echo.data.id; i++) {
@@ -210,7 +349,7 @@ async function main() {
     check('kilo job echo -> done + sortie capturée', !!echoJob && echoJob.status === 'done' &&
       String(echoJob.output).includes('bonjour-dashboard'), echoJob && echoJob.status + ' / ' + JSON.stringify(echoJob.output));
 
-    const slow = await req('POST', '/api/kilo/command', { command: 'Start-Sleep -Seconds 60', timeoutSec: 0 }, token);
+    const slow = await req('POST', '/api/kilo/command', { command: 'Start-Sleep -Seconds 60', timeoutSec: 0 }, token, SHELL_PIN);
     check('kilo commande longue -> 202', slow.status === 202 && !!slow.data.id, JSON.stringify(slow));
     const stopped = await req('POST', '/api/kilo/jobs/' + slow.data.id + '/stop', {}, token);
     check('kilo stop tâche -> ok', stopped.status === 200 && stopped.data.ok === true, JSON.stringify(stopped));
@@ -235,9 +374,33 @@ async function main() {
 
     const appJs = await fetch(BASE + '/app.js');
     check('app.js servi', appJs.status === 200);
+    const homeCsp = home.headers.get('content-security-policy') || '';
+    check('CSP script-src self sans unsafe-inline/CDN', /script-src 'self'/.test(homeCsp) && !/unsafe-inline/.test(homeCsp) && !/cdn\.jsdelivr\.net/.test(homeCsp), homeCsp.slice(0, 240));
+    check('headers de securite (nosniff/frame/referrer)',
+      home.headers.get('x-content-type-options') === 'nosniff' &&
+      home.headers.get('x-frame-options') === 'DENY' &&
+      home.headers.get('referrer-policy') === 'no-referrer',
+      JSON.stringify(Object.fromEntries(['x-content-type-options', 'x-frame-options', 'referrer-policy'].map(h => [h, home.headers.get(h)]))));
+    const themeRes = await fetch(BASE + '/theme-init.js');
+    check('theme-init.js servi (pas de script inline)', themeRes.status === 200);
+    const chartRes = await fetch(BASE + '/vendor/chart.umd.min.js');
+    check('Chart.js vendored servi', chartRes.status === 200 && (chartRes.headers.get('content-length') || '0') !== '0');
 
     const second = await req('POST', '/api/login', { pin: PIN });
     const token2 = second.data.token;
+    const logoutTicketRes = await req('POST', '/api/ws/ticket', {}, token2);
+    const logoutWsCode = await new Promise((resolve) => {
+      const ws = new WebSocket('ws://127.0.0.1:' + PORT + '/ws?ticket=' + encodeURIComponent(logoutTicketRes.data.ticket));
+      const timer = setTimeout(() => { try { ws.close(); } catch (e) {} resolve(null); }, 5000);
+      ws.on('open', () => {
+        ws.on('close', (code) => { clearTimeout(timer); resolve(code); });
+        req('POST', '/api/logout', {}, token2).then(() => {
+          setTimeout(() => { try { ws.close(); } catch (e) {} resolve(null); }, 2000);
+        });
+      });
+      ws.on('error', () => { /* le close suit */ });
+    });
+    check('logout ferme le WebSocket du token -> 1008', logoutWsCode === 1008, 'code=' + logoutWsCode);
     await req('POST', '/api/logout', {}, token2);
     const meAfterLogout = await req('GET', '/api/me', undefined, token2);
     check('logout invalide la session -> 401', meAfterLogout.status === 401, JSON.stringify(meAfterLogout));
@@ -253,6 +416,26 @@ async function main() {
     check('session unlock -> 200', unlockRes.status === 200 && unlockRes.data.unlocked === true, JSON.stringify(unlockRes));
     const unlockedMonitoring = await req('GET', '/api/monitoring', undefined, token);
     check('route protegee accessible apres deverrouillage -> 200', unlockedMonitoring.status === 200, JSON.stringify(unlockedMonitoring));
+
+    // Verrouillage : toutes les routes sensibles renvoient 423 (avant evenementiel).
+    const lock3 = await req('POST', '/api/lock', {}, token);
+    check('session lock (3) -> 200', lock3.status === 200 && lock3.data.locked === true, JSON.stringify(lock3));
+    const lockedMatrix = [
+      ['GET', '/api/config', undefined],
+      ['GET', '/api/projects', undefined],
+      ['GET', '/api/audit', undefined],
+      ['POST', '/api/kilo/command', { command: 'Write-Output x', shellPin: SHELL_PIN }],
+      ['POST', '/api/agent/prompt', { prompt: 'x', agent: 'kilo', auto: false }],
+      ['POST', '/api/process/kill', { pid: 12345, force: true, shellPin: SHELL_PIN }],
+      ['POST', '/api/action', { action: 'shutdown', shellPin: SHELL_PIN }],
+      ['POST', '/api/screenshot', {}]
+    ];
+    for (const [m, p, b] of lockedMatrix) {
+      const r = await req(m, p, b, token);
+      check('423 ' + m + ' ' + p + ' quand verrouillee', r.status === 423 && r.data && r.data.error === 'session_verrouillee', JSON.stringify(r));
+    }
+    const unlock3 = await req('POST', '/api/unlock', { pin: PIN }, token);
+    check('session unlock (3) -> 200', unlock3.status === 200 && unlock3.data.unlocked === true, JSON.stringify(unlock3));
 
     // Capture d'ecran : sans token -> 401
     const screenshotNoToken = await req('POST', '/api/screenshot');
@@ -272,6 +455,36 @@ async function main() {
     const unlock2 = await req('POST', '/api/unlock', { pin: PIN }, token);
     check('session unlock (2) -> 200', unlock2.status === 200 && unlock2.data.unlocked === true, JSON.stringify(unlock2));
 
+    // Capture d'ecran : requireShellPin doit exiger le second PIN.
+    // config.json desactive la capture par defaut : on active temporairement
+    // enabled=true sur un serveur auxiliaire, puis on restaure le fichier.
+    const cfgPath = path.join(__dirname, '..', 'config.json');
+    const originalConfig = fs.readFileSync(cfgPath, 'utf8');
+    const shotPort = PORT + 7;
+    let shotChild = null;
+    try {
+      const cfg = JSON.parse(originalConfig);
+      cfg.screenshot = Object.assign({}, cfg.screenshot, { enabled: true, requireShellPin: true });
+      fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
+      shotChild = startAux({ PIN, SHELL_PIN }, shotPort);
+      auxChildren.push(shotChild);
+      await waitHealthPort(shotPort, shotChild);
+      const shotLogin = await reqAux(shotPort, 'POST', '/api/login', { pin: PIN });
+      const shotToken = shotLogin.data.token;
+      const shotNoPin = await reqAux(shotPort, 'POST', '/api/screenshot', {}, shotToken);
+      check('screenshot sans second PIN -> 401', shotNoPin.status === 401 && shotNoPin.data.error === 'shell_pin_requis', JSON.stringify(shotNoPin));
+      const shotBadPin = await reqAux(shotPort, 'POST', '/api/screenshot', {}, shotToken, 'mauvais');
+      check('screenshot second PIN invalide -> 401', shotBadPin.status === 401 && shotBadPin.data.error === 'shell_pin_invalide', JSON.stringify(shotBadPin));
+      const shotOk = await reqAux(shotPort, 'POST', '/api/screenshot', {}, shotToken, SHELL_PIN);
+      const shotPng = shotOk.status === 200 && shotOk.data && shotOk.data.ok === true &&
+        typeof shotOk.data.image === 'string' && shotOk.data.image.startsWith('data:image/png;base64,') &&
+        Buffer.from(shotOk.data.image.split(',')[1], 'base64')[0] === 0x89;
+      check('screenshot avec second PIN valide -> 200 + PNG', shotPng, shotOk.status + ' ' + JSON.stringify(shotOk.data && shotOk.data.error));
+    } finally {
+      if (shotChild) await killTree(shotChild.pid);
+      fs.writeFileSync(cfgPath, originalConfig);
+    }
+
     // 5 mauvais PIN sur /api/unlock -> blocage (429 au 5eme)
     let unlockFailCount = 0;
     let lastUnlockFail = null;
@@ -281,11 +494,67 @@ async function main() {
       lastUnlockFail = r;
     }
     check('5 mauvais PIN sur unlock -> blocage 429', unlockFailCount >= 1 && lastUnlockFail.status === 429 && lastUnlockFail.data.error === 'pin_bloque', JSON.stringify(lastUnlockFail));
+
+    // PIN par defaut/faible : le demarrage doit etre refuse (fail-closed).
+    const weakChild = startAux({ PIN: '1234', SHELL_PIN: 'x' }, PORT + 2);
+    auxChildren.push(weakChild);
+    const weakExit = await new Promise(resolve => {
+      const t = setTimeout(() => { try { weakChild.kill(); } catch (e) {} resolve(null); }, 5000);
+      weakChild.on('exit', code => { clearTimeout(t); resolve(code); });
+    });
+    check('PIN 1234 -> demarrage refuse (non-zero)', weakExit !== 0, 'code=' + weakExit);
+
+    // SHELL_PIN absent : fail-closed sur shell/auto/destructif, monitoring toujours OK.
+    const noShellPort = PORT + 1;
+    const noShellChild = startAux({ PIN, SHELL_PIN: '' }, noShellPort);
+    auxChildren.push(noShellChild);
+    await waitHealthPort(noShellPort, noShellChild);
+    const noShellLogin = await reqAux(noShellPort, 'POST', '/api/login', { pin: PIN });
+    check('serveur sans SHELL_PIN : login OK', noShellLogin.status === 200 && !!noShellLogin.data.token, JSON.stringify(noShellLogin));
+    const noShellToken = noShellLogin.data.token;
+    const noShellKilo = await reqAux(noShellPort, 'POST', '/api/kilo/command', { command: 'Write-Output x', shellPin: '' }, noShellToken, '');
+    check('serveur sans SHELL_PIN : kilo commande -> 403 non configure', noShellKilo.status === 403 && noShellKilo.data.error === 'shell_pin_non_configure', JSON.stringify(noShellKilo));
+    const noShellAgent = await reqAux(noShellPort, 'POST', '/api/agent/prompt', { prompt: 'x', agent: 'kilo', auto: false }, noShellToken, '');
+    check('serveur sans SHELL_PIN : agent kilo -> 403 non configure', noShellAgent.status === 403 && noShellAgent.data.error === 'shell_pin_non_configure', JSON.stringify(noShellAgent));
+    const noShellMon = await reqAux(noShellPort, 'GET', '/api/monitoring', undefined, noShellToken);
+    check('serveur sans SHELL_PIN : monitoring -> 200', noShellMon.status === 200, JSON.stringify(noShellMon));
+    await killTree(noShellChild.pid);
+
+    // Second PIN : 5 mauvais essais -> 429 + Retry-After (blocage par IP).
+    const blockPort = PORT + 5;
+    const blockChild = startAux({ PIN, SHELL_PIN }, blockPort);
+    auxChildren.push(blockChild);
+    await waitHealthPort(blockPort, blockChild);
+    const blockLogin = await reqAux(blockPort, 'POST', '/api/login', { pin: PIN });
+    const blockToken = blockLogin.data.token;
+    let blockLast = null, blockStatus = 0, blockHeaders = null;
+    for (let i = 0; i < 5; i++) {
+      const r = await fetch('http://127.0.0.1:' + blockPort + '/api/kilo/command', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Session-Token': blockToken, 'X-Shell-Pin': 'mauvais' },
+        body: JSON.stringify({ command: 'Write-Output x' })
+      });
+      blockHeaders = r.headers;
+      blockStatus = r.status;
+      blockLast = await r.json();
+    }
+    check('second PIN 5 mauvais -> 429 shell_pin_bloque', blockStatus === 429 && blockLast.error === 'shell_pin_bloque', JSON.stringify(blockLast));
+    check('429 second PIN -> Retry-After numerique', blockHeaders && /^\d+$/.test(blockHeaders.get('retry-after') || ''), blockHeaders && blockHeaders.get('retry-after'));
+
+    // PIN manquant : demarrage refuse (fail-closed), sauf DASHBOARD_DEV.
+    const noPinChild = startAux({ PIN: '', SHELL_PIN: 'x' }, PORT + 6);
+    auxChildren.push(noPinChild);
+    const noPinExit = await new Promise(resolve => {
+      const t = setTimeout(() => { try { noPinChild.kill(); } catch (e) {} resolve(null); }, 5000);
+      noPinChild.on('exit', code => { clearTimeout(t); resolve(code); });
+    });
+    check('PIN manquant -> demarrage refuse (non-zero)', noPinExit !== 0, 'code=' + noPinExit);
   } catch (e) {
     failures += 1;
     console.error('ERREUR FATALE:', e.message);
   } finally {
     clearTimeout(watchdog);
+    for (const c of auxChildren) { try { c.kill(); } catch (e) { /* deja arrete */ } }
     await killTree(child.pid);
   }
 

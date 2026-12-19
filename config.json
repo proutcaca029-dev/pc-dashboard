@@ -37,7 +37,7 @@
     {
       "id": "pc-dashboard",
       "name": "PC Dashboard",
-      "path": "F:\\pc-dashboard",
+      "path": ".",
       "startCmd": "npm start",
       "testCmd": "npm test",
       "checkCmd": "npm run check",
@@ -80,6 +80,7 @@
     "forSec": 10
   },
   "screenshot": {
-    "enabled": false
+    "enabled": false,
+    "requireShellPin": true
   }
 }

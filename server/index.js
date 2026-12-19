@@ -5,7 +5,6 @@ const os = require('os');
 const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const express = require('express');
-const rateLimit = require('express-rate-limit');
 const { WebSocketServer } = require('ws');
 const si = require('systeminformation');
 
@@ -19,17 +18,63 @@ const MEDIA_PS = path.join(__dirname, 'media.ps1');
 // ---------- .env (chemin absolu : marche quel que soit le dossier de lancement) ----------
 require('dotenv').config({ path: ENV_FILE });
 
+const DEV = process.env.DASHBOARD_DEV === '1';
+const { isIP } = require('net');
+
 function normalizePin(v) {
   if (v === undefined || v === null) return '';
   return String(v).trim().replace(/^["']|["']$/g, '').trim();
 }
 
-let PIN = normalizePin(process.env.PIN) || '1234';
-let pinFromEnv = Boolean(normalizePin(process.env.PIN));
-let SHELL_PIN = normalizePin(process.env.SHELL_PIN) || '';
+function randomPin(digits) {
+  const bytes = crypto.randomBytes(digits);
+  let n = 0;
+  for (const b of bytes) n = n * 10 + (b % 10);
+  return String(n).padStart(digits, '0');
+}
+
+function isWeakPin(pin) {
+  const p = String(pin || '');
+  if (!p) return 'PIN manquant';
+  if (p === '1234' || p.toLowerCase() === 'admin' || p.toLowerCase() === 'password') return 'PIN par defaut ou trop connu';
+  if (p.length < 6) return 'PIN trop court (6 caracteres minimum)';
+  if (/^\d+$/.test(p) && p.length < 8) return 'PIN numerique trop court (8 chiffres minimum)';
+  return null;
+}
+
+const pinFromEnv = Boolean(normalizePin(process.env.PIN));
+let PIN = normalizePin(process.env.PIN);
 let shellPinFromEnv = Boolean(normalizePin(process.env.SHELL_PIN));
+let SHELL_PIN = normalizePin(process.env.SHELL_PIN);
+
+const pinProblem = isWeakPin(PIN);
+if (pinProblem) {
+  if (!DEV) {
+    console.error('[securite] DEMARRAGE BLOQUE : ' + pinProblem + '.');
+    console.error('[securite] Definissez PIN dans .env (8 chiffres ou phrase longue) ou relancez avec DASHBOARD_DEV=1 pour un test local uniquement.');
+    process.exit(1);
+  }
+  console.error('[securite] AVERTISSEMENT DEV : ' + pinProblem + ' (mode DASHBOARD_DEV=1).');
+}
+if (!PIN) {
+  if (DEV) {
+    PIN = randomPin(8);
+    console.log('[dev] PIN genere : ' + PIN + ' (a noter, non commite)');
+  } else {
+    console.error('[securite] DEMARRAGE BLOQUE : PIN manquant dans .env.');
+    process.exit(1);
+  }
+}
+if (!SHELL_PIN) {
+  console.error('[securite] SHELL_PIN absent : commandes shell libres, auto-approbation agent et actions destructives desactivees (fail-closed).');
+}
+
 const PORT = Number.parseInt(process.env.PORT || '3000', 10) || 3000;
-const HOST = process.env.HOST || '0.0.0.0';
+const HOST = process.env.HOST || '127.0.0.1';
+if (HOST === '0.0.0.0' || HOST === '::' || HOST === '*') {
+  console.error('[securite] ATTENTION : HOST=' + HOST + ' expose le dashboard sur toutes les interfaces.');
+  console.error('[securite] Recommandation : HOST=127.0.0.1 en local, ou Tailscale/WireGuard en distant. Si un LAN est exigé, filtrer par firewall et ne pas router vers Internet.');
+}
 
 // ---------- config.json ----------
 let config = { apps: [], protectedProcesses: [] };
@@ -94,9 +139,18 @@ function evaluateAlerts(snap) {
 }
 
 function resolveProjectPath(projectId) {
-  if (!projectId) return defaultProject ? defaultProject.path : ROOT;
+  if (!projectId) {
+    const def = defaultProject ? path.resolve(ROOT, defaultProject.path || '.') : ROOT;
+    try { if (fs.statSync(def).isDirectory()) return def; } catch (e) { /* fallback ci-dessous */ }
+    return ROOT; // le dashboard lui-meme est un cwd utilisable si le projet default est invalide
+  }
   const p = projects.find(x => x.id === projectId);
-  return p ? p.path : ROOT;
+  if (!p) return null;
+  const candidate = path.resolve(ROOT, p.path || '.');
+  try {
+    if (!fs.statSync(candidate).isDirectory()) return null;
+  } catch (e) { return null; }
+  return candidate;
 }
 
 function isProtected(name) {
@@ -104,13 +158,25 @@ function isProtected(name) {
   return protectedProcesses.has(n);
 }
 
-// ---------- journal d'audit ----------
+// ---------- journal d'audit (champs sensibles masques) ----------
 const AUDIT_DIR = path.join(ROOT, 'logs');
 const AUDIT_FILE = path.join(AUDIT_DIR, 'audit.log');
 const AUDIT_MAX_SIZE = 1024 * 1024;
 const AUDIT_MAX_FILES = 5;
+const SECRET_PATTERNS = [
+  /\b(bearer\s+)[a-z0-9._\-]{8,}/gi,
+  /\b(pin|shellpin|session_?token|token|api_?key|apikey|secret|password|mot\s+de\s+passe)\b\s*[=:]\s*\S+/gi,
+  /\bsk-[A-Za-z0-9_-]{16,}/g,
+  /\bghp_[A-Za-z0-9]{20,}/g,
+  /\bAIza[0-9A-Za-z_-]{35}/g
+];
+function redactSecret(value) {
+  let s = String(value == null ? '' : value);
+  for (const re of SECRET_PATTERNS) s = s.replace(re, '$1[redacted]');
+  return s;
+}
 function ensureAuditDir() {
-  try { fs.mkdirSync(AUDIT_DIR, { recursive: true }); } catch (e) { /* déjà existant */ }
+  try { fs.mkdirSync(AUDIT_DIR, { recursive: true }); } catch (e) { /* deja existant */ }
 }
 function rotateAuditIfNeeded() {
   try {
@@ -126,23 +192,85 @@ function rotateAuditIfNeeded() {
     if (e.code !== 'ENOENT') console.error('[audit] rotation:', e.message);
   }
 }
+function clientIp(req) {
+  return (req && (req.ip || (req.socket && req.socket.remoteAddress) || '')) || '';
+}
 function logAudit(action, target, success, req, meta) {
   ensureAuditDir();
   rotateAuditIfNeeded();
   const entry = {
     t: new Date().toISOString(),
-    ip: (req && (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '')) || '',
-    action,
-    target: String(target || '').slice(0, 200),
+    ip: clientIp(req),
+    action: String(action || '').slice(0, 100),
+    target: redactSecret(target).slice(0, 300),
     ok: success === true
   };
-  if (meta) entry.meta = String(meta).slice(0, 200);
-  try { fs.appendFileSync(AUDIT_FILE, JSON.stringify(entry) + '\n'); } catch (e) { console.error('[audit] écriture:', e.message); }
+  if (meta) entry.meta = redactSecret(meta).slice(0, 500);
+  try { fs.appendFileSync(AUDIT_FILE, JSON.stringify(entry) + '\n'); } catch (e) { console.error('[audit] ecriture:', e.message); }
 }
+
+// ---------- limitation des tentatives (par IP + global) ----------
+const attempts = new Map();
+const globalFails = { count: 0, firstAt: 0, blockedUntil: 0 };
+const GLOBAL_WINDOW_MS = 15 * 60 * 1000;
+const GLOBAL_MAX_FAILURES = 100;
+const GLOBAL_BLOCK_MS = 5 * 60 * 1000;
+function attemptKey(scope, req) {
+  return scope + '|' + (req && (req.ip || (req.socket && req.socket.remoteAddress) || ''));
+}
+function checkAttempt(scope, req, max, windowMs, blockMs) {
+  const now = Date.now();
+  const key = attemptKey(scope, req);
+  let e = attempts.get(key);
+  if (!e || now - e.firstAt > windowMs) {
+    e = { count: 0, firstAt: now, blockedUntil: 0 };
+    attempts.set(key, e);
+  }
+  if (e.blockedUntil > now) return { blocked: true, retryInSec: Math.ceil((e.blockedUntil - now) / 1000), remaining: 0 };
+  e.count += 1;
+  if (e.count >= max) {
+    e.blockedUntil = now + blockMs;
+    e.count = 0;
+    e.firstAt = now;
+    return { blocked: true, retryInSec: Math.ceil(blockMs / 1000), remaining: 0 };
+  }
+  return { blocked: false, retryInSec: 0, remaining: max - e.count };
+}
+function resetAttempt(scope, req) { attempts.delete(attemptKey(scope, req)); }
+function checkGlobalAuthGate() {
+  const now = Date.now();
+  if (globalFails.blockedUntil > now) {
+    return { blocked: true, retryInSec: Math.ceil((globalFails.blockedUntil - now) / 1000) };
+  }
+  if (now - globalFails.firstAt > GLOBAL_WINDOW_MS) {
+    globalFails.count = 0;
+    globalFails.firstAt = now;
+  }
+  return { blocked: false, retryInSec: 0 };
+}
+function noteGlobalAuthFailure() {
+  const now = Date.now();
+  if (now - globalFails.firstAt > GLOBAL_WINDOW_MS) { globalFails.count = 0; globalFails.firstAt = now; }
+  globalFails.count += 1;
+  if (globalFails.count >= GLOBAL_MAX_FAILURES) {
+    globalFails.blockedUntil = now + GLOBAL_BLOCK_MS;
+    globalFails.count = 0;
+  }
+}
+function pruneAttempts() {
+  const now = Date.now();
+  for (const [k, e] of attempts) {
+    if ((e.blockedUntil && e.blockedUntil < now) || now - e.firstAt > GLOBAL_WINDOW_MS) attempts.delete(k);
+  }
+  if (globalFails.blockedUntil && globalFails.blockedUntil < now) globalFails.blockedUntil = 0;
+}
+setInterval(pruneAttempts, 60 * 1000).unref();
 
 // ---------- sessions ----------
 const sessions = new Map();
 const lockedTokens = new Set();
+const wsTickets = new Map();
+const WS_TICKET_TTL_MS = 15 * 1000;
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 setInterval(() => {
   const now = Date.now();
@@ -152,43 +280,31 @@ setInterval(() => {
 // ---------- cache processus (si.processes() est lent : WMI) ----------
 let procCache = null;
 let procCacheAt = 0;
+let procInflight = null;
 const PROC_CACHE_TTL_MS = 2000;
 async function getProcessesCached() {
   const now = Date.now();
+  if (procInflight) return procInflight;
   if (procCache && now - procCacheAt < PROC_CACHE_TTL_MS) return procCache;
-  const pr = await si.processes();
-  procCache = pr.list || [];
-  procCacheAt = now;
-  return procCache;
+  procInflight = (async () => {
+    try {
+      const pr = await si.processes();
+      procCache = pr.list || [];
+      procCacheAt = Date.now();
+      return procCache;
+    } finally {
+      procInflight = null;
+    }
+  })();
+  return procInflight;
 }
 
 function pinEquals(candidate) {
+  if (!PIN) return false;
   const a = crypto.createHash('sha256').update(String(candidate)).digest();
   const b = crypto.createHash('sha256').update(PIN).digest();
   return crypto.timingSafeEqual(a, b);
 }
-
-let pinAttempts = 0;
-let pinBlockedUntil = 0;
-
-let shellPinAttempts = 0;
-let shellPinBlockedUntil = 0;
-
-// Rechargement du PIN a chaud : modifier PIN dans .env prend effet sans redemarrer le serveur.
-fs.watchFile(ENV_FILE, { interval: 1000 }, () => {
-  try {
-    const parsed = require('dotenv').parse(fs.readFileSync(ENV_FILE, 'utf8'));
-    const next = normalizePin(parsed.PIN);
-    if (next && next !== PIN) {
-      PIN = next;
-      pinFromEnv = true;
-      sessions.clear();
-      pinAttempts = 0;
-      pinBlockedUntil = 0;
-      console.log('[pin] PIN mis a jour depuis .env (' + PIN.length + ' caracteres). Sessions invalidees, reconnexion requise.');
-    }
-  } catch (e) { /* fichier en cours d'ecriture, on reessaiera au prochain changement */ }
-});
 
 function shellPinEquals(candidate) {
   if (!SHELL_PIN) return false;
@@ -196,61 +312,107 @@ function shellPinEquals(candidate) {
   const b = crypto.createHash('sha256').update(SHELL_PIN).digest();
   return crypto.timingSafeEqual(a, b);
 }
-function shellPinBlocked() {
-  return shellPinBlockedUntil > 0 && Date.now() < shellPinBlockedUntil;
-}
-function shellPinAttempt(req, success) {
-  const now = Date.now();
-  if (success) { shellPinAttempts = 0; shellPinBlockedUntil = 0; return true; }
-  shellPinAttempts += 1;
-  if (shellPinAttempts >= 5) {
-    shellPinBlockedUntil = now + 30 * 1000;
-    shellPinAttempts = 0;
+
+function shellPinGate(req, res) {
+  if (!SHELL_PIN) {
+    res.status(403).json({
+      error: 'shell_pin_non_configure',
+      message: 'SHELL_PIN n est pas configure. Les commandes shell, l\'auto-approbation et les actions destructives sont desactivees.'
+    });
     return false;
   }
-  return false;
-}
-function requireShellPin(req, res, next) {
-  if (!SHELL_PIN) { return next(); }
-  if (shellPinBlocked()) {
-    return res.status(429).json({
+  const gate = checkAttempt('shellpin', req, 5, 15 * 60 * 1000, 30 * 1000);
+  if (gate.blocked) {
+    res.status(429).set('Retry-After', String(gate.retryInSec)).json({
       error: 'shell_pin_bloque',
-      retryInSec: Math.ceil((shellPinBlockedUntil - Date.now()) / 1000),
+      retryInSec: gate.retryInSec,
       message: 'Trop de tentatives. Reessayez dans un instant.'
     });
+    return false;
   }
   const pin = req.headers['x-shell-pin'] || (req.body && req.body.shellPin);
   if (!pin) {
-    return res.status(401).json({ error: 'shell_pin_requis', message: 'Le second PIN est requis pour cette action.' });
+    res.status(401).json({ error: 'shell_pin_requis', message: 'Le second PIN est requis pour cette action.' });
+    return false;
   }
   if (!shellPinEquals(normalizePin(pin))) {
-    shellPinAttempt(req, false);
-    return res.status(401).json({
+    res.status(401).json({
       error: 'shell_pin_invalide',
-      attemptsLeft: shellPinBlocked() ? 0 : Math.max(0, 5 - shellPinAttempts),
+      attemptsLeft: gate.remaining,
       message: 'Second PIN incorrect.'
     });
+    return false;
   }
-  shellPinAttempt(req, true);
+  resetAttempt('shellpin', req);
+  return true;
+}
+function requireShellPin(req, res, next) {
+  if (!shellPinGate(req, res)) return;
   next();
 }
 
 // ---------- app express ----------
 const app = express();
 app.disable('x-powered-by');
+
+const TRUST_PROXY_RAW = process.env.TRUST_PROXY || '';
+let trustProxy = false;
+if (TRUST_PROXY_RAW) {
+  if (/^\d+$/.test(TRUST_PROXY_RAW)) trustProxy = Math.min(Number(TRUST_PROXY_RAW), 5);
+  else if (TRUST_PROXY_RAW === 'loopback') trustProxy = 'loopback';
+  else {
+    console.error('[securite] TRUST_PROXY invalide. Utilisez un entier 0-5, ou loopback. Ne mettez jamais true.');
+    process.exit(1);
+  }
+}
+app.set('trust proxy', trustProxy);
+
+const EXTRA_HOSTS = new Set(String(process.env.ALLOWED_HOSTS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean));
+const MACHINE_HOST = String(os.hostname() || '').toLowerCase();
+function hostOnly(host) {
+  const h = String(host || '');
+  if (h.startsWith('[')) { const end = h.indexOf(']'); return end > 0 ? h.slice(0, end + 1) : h; }
+  const i = h.lastIndexOf(':');
+  return i > 0 ? h.slice(0, i) : h;
+}
+function isAllowedHost(req) {
+  const host = hostOnly(req.headers.host || '').toLowerCase();
+  if (!host) return false;
+  if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') return true;
+  if (isIP(host)) return true;
+  if (MACHINE_HOST && host === MACHINE_HOST) return true;
+  return EXTRA_HOSTS.has(host);
+}
+function isSameOrigin(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true; // client non-navigateur (curl, script) : le token reste requis
+  try { return new URL(origin).host === String(req.headers.host || '').toLowerCase(); }
+  catch (e) { return false; }
+}
+
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=(), payment=()');
   res.setHeader('Content-Security-Policy',
-    "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; " +
-    "img-src 'self' data:; connect-src 'self' ws: wss:; font-src 'self' data:; base-uri 'self'; form-action 'self'");
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
+    "font-src 'self'; connect-src 'self' ws: wss:; media-src 'none'; object-src 'none'; " +
+    "base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+  if (req.secure || process.env.FORCE_HTTPS === '1') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
   next();
 });
-app.use(express.json({ limit: '16kb' }));
+app.use(express.json({ limit: '16kb', strict: true }));
 app.use(express.static(path.join(ROOT, 'public'), {
+  dotfiles: 'deny',
   setHeaders(res, filePath) {
-    if (/\.(html|js|css|json)$/.test(filePath)) res.setHeader('Cache-Control', 'no-cache');
+    if (/\.(html|js|json)$/.test(filePath)) res.setHeader('Cache-Control', 'no-cache');
+    else if (/\.(css|png|jpe?g|gif|svg|ico|woff2?)$/.test(filePath)) res.setHeader('Cache-Control', 'public, max-age=86400');
+    else res.setHeader('Cache-Control', 'no-cache');
   }
 }));
 
@@ -261,32 +423,60 @@ function getToken(req) {
   if (auth.startsWith('Bearer ')) return auth.slice(7).trim();
   return '';
 }
-function requireAuth(req, res, next, allowLocked) {
+function sessionValid(token) {
+  const exp = token ? sessions.get(token) : 0;
+  return exp > Date.now() ? exp : 0;
+}
+function denyAuth(res, token) {
+  if (token) { sessions.delete(token); lockedTokens.delete(token); }
+  return res.status(401).json({ error: 'non_authentifie', message: 'Session expiree ou PIN change. Reconnectez-vous.' });
+}
+function requireAuth(req, res, next) {
+  const token = getToken(req);
+  const exp = sessionValid(token);
+  if (!exp) return denyAuth(res, token);
+  if (lockedTokens.has(token)) {
+    return res.status(423).json({ error: 'session_verrouillee', message: 'Session verrouillee par inactivite. Deverrouillez avec le PIN.' });
+  }
+  req.authToken = token;
   next();
 }
-
-const loginLimiter = rateLimit({ windowMs: 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false });
+function requireSession(req, res, next, allowLocked) {
+  const token = getToken(req);
+  const exp = sessionValid(token);
+  if (!exp) return denyAuth(res, token);
+  if (!allowLocked && lockedTokens.has(token)) {
+    return res.status(423).json({ error: 'session_verrouillee', message: 'Session verrouillee par inactivite. Deverrouillez avec le PIN.' });
+  }
+  req.authToken = token;
+  next();
+}
 
 app.get('/api/health', (req, res) => res.json({ ok: true, uptimeSec: Math.round(process.uptime()) }));
 
 // ---------- middleware auth + verrouillage (global sur /api) ----------
-// S'applique a toutes les routes /api sauf health, login, logout (toujours accessibles).
-// Une session verrouillee refuse tout sauf /api/unlock.
+// Fail-closed : toute route /api non explicitement publique exige une session
+// valide. /unlock est autorise meme verrouille (le routeur le traite apres).
 app.use('/api', (req, res, next) => {
-  const path = req.url || '';
-  if (path === '/health' || path === '/login' || path === '/logout') { return next(); }
-  const token = getToken(req);
-  const exp = token ? sessions.get(token) : undefined;
-  if (!exp || exp <= Date.now()) {
-    if (token) sessions.delete(token);
-    lockedTokens.delete(token);
-    return res.status(401).json({ error: 'non_authentifie', message: 'Session expiree ou PIN change. Reconnectez-vous.' });
+  res.set('Cache-Control', 'no-store');
+  if (!isAllowedHost(req)) {
+    return res.status(403).json({ error: 'host_non_autorise', message: 'Host non autorise.' });
   }
-  if (path === '/unlock') return next();
-  if (token && lockedTokens.has(token)) {
-    return res.status(423).json({ error: 'session_verrouillee', message: 'Session verrouillee par inactivite. Deverrouillez avec le PIN.' });
+  if (req.path === '/health' || req.path === '/login' || req.path === '/logout') return next();
+  if (req.path === '/unlock') {
+    const token = getToken(req);
+    const exp = sessionValid(token);
+    if (!exp) {
+      if (token) { sessions.delete(token); lockedTokens.delete(token); }
+      return res.status(401).json({ error: 'non_authentifie', message: 'Session expiree ou PIN change. Reconnectez-vous.' });
+    }
+    req.authToken = token;
+    return next();
   }
-  next();
+  if (!['GET', 'HEAD'].includes(req.method) && !isSameOrigin(req)) {
+    return res.status(403).json({ error: 'origine_refusee', message: 'Origine differante de l host.' });
+  }
+  return requireAuth(req, res, next);
 });
 
 app.get('/api/me', requireAuth, (req, res) => res.json({
@@ -296,61 +486,64 @@ app.get('/api/me', requireAuth, (req, res) => res.json({
   expiresAt: sessions.get(getToken(req)) || null
 }));
 
-app.post('/api/login', loginLimiter, (req, res) => {
+app.post('/api/login', (req, res) => {
   const now = Date.now();
-  if (pinBlockedUntil > now) {
-    return res.status(429).json({
-      error: 'pin_bloque',
-      retryInSec: Math.ceil((pinBlockedUntil - now) / 1000),
-      message: 'Trop de tentatives. Reessayez dans un instant.'
+  const globalGate = checkGlobalAuthGate();
+  if (globalGate.blocked) {
+    return res.status(429).set('Retry-After', String(globalGate.retryInSec)).json({
+      error: 'trop_de_tentatives',
+      retryInSec: globalGate.retryInSec,
+      message: 'Trop de tentatives globales. Reessayez plus tard.'
     });
+  }
+  const gate = checkAttempt('login', req, 5, 15 * 60 * 1000, 30 * 1000);
+  if (gate.blocked) {
+    return res.status(429).set('Retry-After', String(gate.retryInSec)).json({
+      error: 'pin_bloque',
+      retryInSec: gate.retryInSec,
+      message: 'Trop d\'essais. Reessayez dans un instant.'
+    });
+  }
+  if (!PIN) {
+    return res.status(503).json({ error: 'pin_non_configure', message: 'PIN non configure. Definissez PIN dans .env et redemarrez.' });
   }
   const raw = req.body ? req.body.pin : undefined;
   if (raw === undefined || raw === null || String(raw).trim() === '') {
-    return res.status(400).json({ error: 'pin_requis', message: 'Entrez le PIN.' });
+    return res.status(400).json({ error: 'pin_requis', message: 'Entrez le PIN.', attemptsLeft: gate.remaining });
   }
   if (pinEquals(normalizePin(raw))) {
-    pinAttempts = 0;
+    resetAttempt('login', req);
     const token = crypto.randomBytes(32).toString('hex');
     sessions.set(token, now + SESSION_TTL_MS);
     logAudit('login', 'ok', true, req);
     return res.json({ ok: true, token, expiresAt: now + SESSION_TTL_MS });
   }
-  pinAttempts += 1;
-  let retryInSec = 0;
-  if (pinAttempts >= 5) {
-    pinBlockedUntil = now + 30 * 1000;
-    retryInSec = 30;
-    pinAttempts = 0;
-    logAudit('login', 'echec', false, req);
-    return res.status(429).json({
-      error: 'pin_bloque',
-      retryInSec: 30,
-      message: 'Trop d\'essais : connexion bloquee 30 secondes.'
-    });
-  }
+  noteGlobalAuthFailure();
   logAudit('login', 'echec', false, req);
   return res.status(401).json({
     error: 'pin_invalide',
-    retryInSec,
-    attemptsLeft: retryInSec ? 0 : Math.max(0, 5 - pinAttempts),
-    message: retryInSec
-      ? 'Trop d\'essais : connexion bloquee 30 secondes.'
-      : 'PIN incorrect (' + Math.max(0, 5 - pinAttempts) + ' essai(s) restant(s) avant blocage).'
+    attemptsLeft: gate.remaining,
+    message: gate.remaining > 0
+      ? 'PIN incorrect (' + gate.remaining + ' essai(s) restant(s) avant blocage).'
+      : 'Trop d\'essais.'
   });
 });
 
 app.post('/api/logout', (req, res) => {
   const token = getToken(req);
-  if (token) sessions.delete(token);
-  lockedTokens.delete(token);
+  if (token) {
+    sessions.delete(token);
+    lockedTokens.delete(token);
+    for (const ws of wsClients) {
+      if (ws.token === token) { try { ws.close(1008, 'session_terminee'); } catch (e) { /* deja ferme */ } }
+    }
+  }
   logAudit('logout', 'ok', true, req);
   res.json({ ok: true });
 });
 
 app.post('/api/lock', requireAuth, (req, res) => {
-  const token = getToken(req);
-  if (!token) return res.status(401).json({ error: 'non_authentifie', message: 'Session requise.' });
+  const token = req.authToken;
   lockedTokens.add(token);
   logAudit('session_lock', 'ok', true, req);
   for (const ws of wsClients) {
@@ -359,38 +552,57 @@ app.post('/api/lock', requireAuth, (req, res) => {
   res.json({ ok: true, locked: true });
 });
 
-app.post('/api/unlock', (req, res, next) => requireAuth(req, res, next, true), async (req, res) => {
-  const token = getToken(req);
-  const body = req.body || {};
-  const pin = body.pin;
-  if (!pin || String(pin).trim() === '') {
-    return res.status(400).json({ error: 'pin_requis', message: 'Entrez le PIN.' });
+app.post('/api/unlock', (req, res, next) => requireSession(req, res, next, true), (req, res) => {
+  const token = req.authToken;
+  if (!PIN) return res.status(503).json({ error: 'pin_non_configure', message: 'PIN non configure.' });
+  const gate = checkAttempt('unlock', req, 5, 15 * 60 * 1000, 30 * 1000);
+  if (gate.blocked) {
+    return res.status(429).set('Retry-After', String(gate.retryInSec)).json({
+      error: 'pin_bloque',
+      retryInSec: gate.retryInSec,
+      message: 'Trop d\'essais. Reessayez dans un instant.'
+    });
+  }
+  const pin = req.body ? req.body.pin : undefined;
+  if (pin === undefined || pin === null || String(pin).trim() === '') {
+    return res.status(400).json({ error: 'pin_requis', message: 'Entrez le PIN.', attemptsLeft: gate.remaining });
   }
   if (pinEquals(normalizePin(pin))) {
-    pinAttempts = 0;
+    resetAttempt('unlock', req);
     lockedTokens.delete(token);
     logAudit('session_unlock', 'ok', true, req);
     return res.json({ ok: true, unlocked: true });
   }
-  pinAttempts += 1;
-  let retryInSec = 0;
-  if (pinAttempts >= 5) {
-    pinBlockedUntil = Date.now() + 30 * 1000;
-    retryInSec = 30;
-    pinAttempts = 0;
-    logAudit('session_unlock', 'echec', false, req);
-    return res.status(429).json({
-      error: 'pin_bloque',
-      retryInSec: 30,
-      message: 'Trop d\'essais : connexion bloquee 30 secondes.'
-    });
-  }
+  noteGlobalAuthFailure();
   logAudit('session_unlock', 'echec', false, req);
   return res.status(401).json({
     error: 'pin_invalide',
-    retryInSec,
-    message: retryInSec ? 'Trop d\'essais : connexion bloquee 30 secondes.' : 'PIN incorrect (' + Math.max(0, 5 - pinAttempts) + ' essai(s) restant(s) avant blocage).'
+    attemptsLeft: gate.remaining,
+    message: gate.remaining > 0
+      ? 'PIN incorrect (' + gate.remaining + ' essai(s) restant(s) avant blocage).'
+      : 'Trop d\'essais.'
   });
+});
+
+// Ticket WebSocket a usage unique, court duree : le token de session ne circule
+// pas dans l URL (historique / logs d acces).
+setInterval(() => {
+  const now = Date.now();
+  for (const [t, e] of wsTickets) if (e.exp <= now) wsTickets.delete(t);
+}, 30 * 1000).unref();
+
+app.post('/api/ws/ticket', requireAuth, (req, res) => {
+  const token = req.authToken;
+  if (lockedTokens.has(token)) {
+    return res.status(423).json({ error: 'session_verrouillee', message: 'Session verrouillee.' });
+  }
+  const gate = checkAttempt('wsticket', req, 60, 60 * 1000, 60 * 1000);
+  if (gate.blocked) {
+    return res.status(429).set('Retry-After', String(gate.retryInSec)).json({ error: 'trop_de_tickets', retryInSec: gate.retryInSec });
+  }
+  const ticket = crypto.randomBytes(32).toString('hex');
+  wsTickets.set(ticket, { token, exp: Date.now() + WS_TICKET_TTL_MS, ip: req.ip });
+  res.json({ ok: true, ticket, expiresInSec: WS_TICKET_TTL_MS / 1000 });
 });
 
 // ---------- helpers process ----------
@@ -740,6 +952,10 @@ app.post('/api/process/kill', requireAuth, async (req, res) => {
   pids = Array.from(new Set(pids.filter(p => Number.isInteger(p) && p > 0))).slice(0, 50);
   if (!pids.length) return res.status(400).json({ error: 'pid_invalide', message: 'Aucun PID valide.' });
   const force = body.force === true;
+  // Le second PIN est requis pour les kills force ou en lot (impact et rejeu).
+  if (force || pids.length > 1) {
+    if (!shellPinGate(req, res)) return;
+  }
   let list = [];
   try { list = await getProcessesCached(); } catch (e) { /* on tente quand meme taskkill */ }
   const byPid = new Map(list.map(p => [p.pid, p]));
@@ -841,6 +1057,9 @@ app.post('/api/action', requireAuth, async (req, res) => {
   const { action } = req.body || {};
   const def = SYSTEM_ACTIONS[action];
   if (!def) return res.status(400).json({ error: 'action_inconnue', message: 'Action inconnue.' });
+  // Actions destructives / verrouillage : second PIN obligatoire.
+  // 'abort' reste accessible avec le PIN de base (annulation, pas d'impact nouveau).
+  if (action !== 'abort' && !shellPinGate(req, res)) return;
   try {
     await execFileAsync(def[0], def[1], { timeout: 10000 });
     logAudit('action_' + action, action, true, req);
@@ -874,34 +1093,40 @@ app.post('/api/apps/launch', requireAuth, (req, res) => {
 
 const SCREENSHOT_PS = path.join(__dirname, 'screenshot.ps1');
 const SCREENSHOT_INTERVAL_MS = 5000;
-// 1 capture par 5 secondes max.
-function screenshotRateOk() {
-  const now = Date.now();
-  if (now - lastScreenshotAt < SCREENSHOT_INTERVAL_MS) return false;
-  lastScreenshotAt = now;
-  return true;
-}
+let screenshotInFlight = false;
 
 // ---------- capture d'ecran ----------
-app.post('/api/screenshot', (req, res) => {
+// Asynchrone + mutex : aucun empilement de powershell.exe. Le second PIN est
+// optionnel (config.screenshot.requireShellPin), l'authentification de base
+// est toujours exigee par requireAuth.
+app.post('/api/screenshot', requireAuth, async (req, res) => {
   if (!config.screenshot || config.screenshot.enabled !== true) {
     return res.status(403).json({ error: 'screenshot_desactive', message: 'La capture decran est desactivee dans la configuration.' });
   }
-  if (!screenshotRateOk()) {
-    return res.status(429).json({ error: 'trop_de_captures', message: 'Une capture par 5 secondes maximum.' });
+  if (config.screenshot.requireShellPin === true && !shellPinGate(req, res)) return;
+  if (screenshotInFlight) {
+    return res.status(429).set('Retry-After', '5').json({ error: 'capture_en_cours', message: 'Une capture est deja en cours.' });
   }
+  const now = Date.now();
+  if (now - lastScreenshotAt < SCREENSHOT_INTERVAL_MS) {
+    return res.status(429).set('Retry-After', String(Math.ceil((SCREENSHOT_INTERVAL_MS - (now - lastScreenshotAt)) / 1000))).json({ error: 'trop_de_captures', message: 'Une capture par 5 secondes maximum.' });
+  }
+  screenshotInFlight = true;
+  lastScreenshotAt = now;
   try {
-    const b64 = runPowerShellScript(SCREENSHOT_PS, []);
+    const b64 = await runPowerShellScript(SCREENSHOT_PS, []);
     if (!b64) {
       logAudit('screenshot', 'principal', false, req, 'image_vide');
       return res.status(500).json({ error: 'echec_capture', message: 'Capture d\'ecran vide.' });
     }
-    res.set('Cache-Control', 'no-store');
     logAudit('screenshot', 'principal', true, req);
+    res.set('Cache-Control', 'no-store');
     res.json({ ok: true, image: 'data:image/png;base64,' + b64 });
   } catch (e) {
-    logAudit('screenshot', 'principal', false, req, e.message);
+    logAudit('screenshot', 'principal', false, req, 'echec_capture');
     res.status(500).json({ error: 'echec_capture', message: 'Echec de la capture d\'ecran.' });
+  } finally {
+    screenshotInFlight = false;
   }
 });
 
@@ -1028,14 +1253,8 @@ app.get('/api/kilo/status', requireAuth, async (req, res) => {
   res.json({ ok: true, installed: s.installed, version: s.version });
 });
 
-app.post('/api/kilo/prompt', requireAuth, (req, res) => {
-  const body = req.body || {};
-  const prompt = String(body.prompt || '').trim();
-  if (!prompt) return res.status(400).json({ error: 'prompt_requis', message: 'Écrivez un prompt pour Kilo.' });
-  if (prompt.length > 8000) return res.status(400).json({ error: 'prompt_trop_long', message: 'Prompt trop long (8000 caractères max).' });
-  const auto = body.auto === true;
-  const continueSession = body.continueSession !== false;
-  const job = startJob('prompt', prompt.split('\n')[0].slice(0, 120), () => {
+function startKiloPromptJob(prompt, auto, continueSession) {
+  return startJob('prompt', prompt.split('\n')[0].slice(0, 120), () => {
     // Le prompt passe par une variable d'environnement : aucun risque de
     // casse de quoting PowerShell, quel que soit son contenu.
     const parts = ['kilo', 'run', '--log-level', 'ERROR'];
@@ -1047,46 +1266,38 @@ app.post('/api/kilo/prompt', requireAuth, (req, res) => {
       env: Object.assign({}, process.env, { KILO_DASH_PROMPT: prompt })
     });
   }, 0);
-  console.log('[kilo] prompt reçu, tâche ' + job.id + (auto ? ' (auto-approve)' : '') + (continueSession ? ' (suite de session)' : ' (nouvelle session)'));
+}
+
+app.post('/api/kilo/prompt', requireAuth, requireShellPin, (req, res) => {
+  const body = req.body || {};
+  const prompt = String(body.prompt || '').trim();
+  if (!prompt) return res.status(400).json({ error: 'prompt_requis', message: 'Écrivez un prompt pour Kilo.' });
+  if (prompt.length > 8000) return res.status(400).json({ error: 'prompt_trop_long', message: 'Prompt trop long (8000 caractères max).' });
+  const auto = body.auto === true;
+  const continueSession = body.continueSession !== false;
+  const job = startKiloPromptJob(prompt, auto, continueSession);
+  logAudit('agent_prompt', 'kilo', true, req, 'auto=' + auto + ' continue=' + continueSession);
+  console.log('[kilo] prompt accepte, tache ' + job.id + (auto ? ' (auto-approve)' : '') + (continueSession ? ' (suite de session)' : ' (nouvelle session)'));
   res.status(202).json({ ok: true, id: job.id });
 });
 
-app.post('/api/kilo/command', requireAuth, (req, res) => {
+app.post('/api/kilo/command', requireAuth, requireShellPin, (req, res) => {
   const body = req.body || {};
   const command = String(body.command || '').trim();
   if (!command) return res.status(400).json({ error: 'commande_requise', message: 'Écrivez une commande à exécuter.' });
   if (command.length > 4000) return res.status(400).json({ error: 'commande_trop_longue', message: 'Commande trop longue (4000 caractères max).' });
-  const confirm = body.confirm === true;
-  if (confirm && SHELL_PIN) {
-    if (shellPinBlocked()) {
-      return res.status(429).json({
-        error: 'shell_pin_bloque',
-        retryInSec: Math.ceil((shellPinBlockedUntil - Date.now()) / 1000),
-        message: 'Trop de tentatives. Reessayez dans un instant.'
-      });
-    }
-    const pin = req.headers['x-shell-pin'] || body.shellPin;
-    if (!pin || !shellPinEquals(normalizePin(pin))) {
-      shellPinAttempt(req, false);
-      return res.status(401).json({
-        error: 'shell_pin_invalide',
-        attemptsLeft: shellPinBlocked() ? 0 : Math.max(0, 5 - shellPinAttempts),
-        message: 'Second PIN requis pour executer une commande libre.'
-      });
-    }
-    shellPinAttempt(req, true);
-  }
   let timeoutSec = Number(body.timeoutSec);
   if (!Number.isFinite(timeoutSec)) timeoutSec = 300;
   timeoutSec = Math.max(0, Math.min(3600, Math.round(timeoutSec)));
   const cwd = resolveProjectPath(body.projectId);
+  if (!cwd) return res.status(400).json({ error: 'projet_invalide', message: 'Projet introuvable ou chemin invalide.' });
   const job = startJob('command', command.slice(0, 200), () => spawn(
     PS,
     ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', command],
     { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
   ), timeoutSec > 0 ? timeoutSec * 1000 : 0);
   logAudit('kilo_command', command, true, req, 'project=' + (body.projectId || 'default') + ' timeout=' + timeoutSec);
-  console.log('[kilo] commande reçue, tâche ' + job.id + ' dans ' + cwd + ' : ' + command.slice(0, 120));
+  console.log('[kilo] commande acceptee, tache ' + job.id + ' dans ' + cwd + ' (' + timeoutSec + 's)');
   res.status(202).json({ ok: true, id: job.id });
 });
 
@@ -1099,7 +1310,11 @@ app.get('/api/config', requireAuth, (req, res) => {
     theme: config.theme || {},
     ui: config.ui || {},
     inactivityLockMinutes: Number(config.inactivityLockMinutes || 0),
-    shellPinConfigured: Boolean(SHELL_PIN)
+    shellPinConfigured: Boolean(SHELL_PIN),
+    screenshot: {
+      enabled: Boolean(config.screenshot && config.screenshot.enabled === true),
+      requireShellPin: Boolean(config.screenshot && config.screenshot.requireShellPin === true)
+    }
   });
 });
 
@@ -1114,6 +1329,14 @@ app.get('/api/audit', requireAuth, (req, res) => {
       }).filter(Boolean);
     }
   } catch (e) { /* lecture impossible : tableau vide */ }
+  entries = entries.map(e => ({
+    t: e.t,
+    ip: e.ip,
+    action: e.action,
+    target: redactSecret(e.target).slice(0, 300),
+    ok: e.ok === true,
+    meta: e.meta ? redactSecret(e.meta).slice(0, 500) : undefined
+  }));
   res.json({ ok: true, entries: entries.slice(-limit), total: entries.length });
 });
 
@@ -1143,19 +1366,6 @@ app.post('/api/kilo/jobs/:id/stop', requireAuth, async (req, res) => {
 
 // ---------- agent IA multi-fournisseur ----------
 
-function createPromptJob(prompt, auto, continueSession) {
-  return startJob('prompt', prompt.split('\n')[0].slice(0, 120), () => {
-    const parts = ['kilo', 'run', '--log-level', 'ERROR'];
-    if (auto) parts.push('--auto');
-    if (continueSession) parts.push('-c');
-    parts.push('$env:KILO_DASH_PROMPT');
-    return spawn(PS, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', parts.join(' ')], {
-      cwd: ROOT, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-      env: Object.assign({}, process.env, { KILO_DASH_PROMPT: prompt })
-    });
-  }, 0);
-}
-
 app.post('/api/agent/prompt', requireAuth, (req, res) => {
   const body = req.body || {};
   const prompt = String(body.prompt || '').trim();
@@ -1165,30 +1375,15 @@ app.post('/api/agent/prompt', requireAuth, (req, res) => {
   const auto = body.auto === true;
   const continueSession = body.continueSession !== false;
 
-  if (auto && SHELL_PIN) {
-    if (shellPinBlocked()) {
-      return res.status(429).json({
-        error: 'shell_pin_bloque',
-        retryInSec: Math.ceil((shellPinBlockedUntil - Date.now()) / 1000),
-        message: 'Trop de tentatives. Reessayez dans un instant.'
-      });
-    }
-    const pin = req.headers['x-shell-pin'] || body.shellPin;
-    if (!pin || !shellPinEquals(normalizePin(pin))) {
-      shellPinAttempt(req, false);
-      return res.status(401).json({
-        error: 'shell_pin_invalide',
-        attemptsLeft: shellPinBlocked() ? 0 : Math.max(0, 5 - shellPinAttempts),
-        message: 'Second PIN requis pour lautorisation automatique.'
-      });
-    }
-    shellPinAttempt(req, true);
-  }
+  // Kilo (accès local shell) et tout mode auto exigent le second PIN.
+  // Les autres fournisseurs en mode manuel ne déclenchent pas d'exécution locale.
+  const needsShell = auto || agent === 'kilo';
+  if (needsShell && !shellPinGate(req, res)) return;
 
   if (agent === 'kilo') {
-    const job = createPromptJob(prompt, auto, continueSession);
+    const job = startKiloPromptJob(prompt, auto, continueSession);
     logAudit('agent_prompt', agent, true, req, 'auto=' + auto + ' continue=' + continueSession);
-    console.log('[agent] prompt kilo, tâche ' + job.id + (auto ? ' (auto-approve)' : '') + (continueSession ? ' (suite de session)' : ' (nouvelle session)'));
+    console.log('[agent] prompt kilo, tache ' + job.id + (auto ? ' (auto-approve)' : '') + (continueSession ? ' (suite de session)' : ' (nouvelle session)'));
     return res.status(202).json({ ok: true, id: job.id, agent: 'kilo' });
   }
 
@@ -1270,23 +1465,33 @@ function handleListenError(err) {
 server.on('error', handleListenError);
 wss.on('error', handleListenError);
 
+const MAX_WS_CLIENTS = 25;
+function originAllowed(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true; // non-navigateur : le ticket a usage unique reste requis
+  try { return new URL(origin).host === String(req.headers.host || '').toLowerCase(); }
+  catch (e) { return false; }
+}
+
 wss.on('connection', (ws, req) => {
-  let token = '';
+  let ticket = '';
   try {
-    const url = new URL(req.url, 'http://localhost');
-    token = url.searchParams.get('token') || '';
+    ticket = new URL(req.url, 'http://localhost').searchParams.get('ticket') || '';
   } catch (e) { /* ignore */ }
-  if (!token) {
-    const proto = req.headers['sec-websocket-protocol'];
-    if (typeof proto === 'string' && proto) token = proto.split(',')[0].trim();
-  }
-  const exp = sessions.get(token);
-  if (!exp || exp <= Date.now()) {
+  const entry = ticket ? wsTickets.get(ticket) : null;
+  if (ticket) wsTickets.delete(ticket); // a usage unique
+  if (!entry || entry.exp <= Date.now() || !originAllowed(req)) {
     ws.close(1008, 'non_authentifie');
     return;
   }
-  if (lockedTokens.has(token)) {
+  const token = entry.token;
+  const exp = sessions.get(token);
+  if (!exp || exp <= Date.now() || lockedTokens.has(token)) {
     ws.close(1008, 'session_verrouillee');
+    return;
+  }
+  if (wsClients.size >= MAX_WS_CLIENTS) {
+    ws.close(1013, 'serveur_busy');
     return;
   }
   wsClients.add(ws);
@@ -1300,13 +1505,66 @@ wss.on('connection', (ws, req) => {
 });
 
 const heartbeat = setInterval(() => {
+  const now = Date.now();
   for (const ws of wsClients) {
     if (!ws.isAlive) { ws.terminate(); wsClients.delete(ws); continue; }
     ws.isAlive = false;
-    if (ws.readyState === 1) ws.ping();
+    if (ws.readyState !== 1) continue;
+    // Fermeture defensive : le lock/changement de PIN ferme deja, mais une
+    // session peut expirer (8 h) alors que le socket reste ouvert.
+    const exp = sessions.get(ws.token);
+    if (!exp || exp <= now || lockedTokens.has(ws.token)) {
+      try { ws.close(1008, 'session_expiree'); } catch (e) { /* deja ferme */ }
+      wsClients.delete(ws);
+      continue;
+    }
+    ws.ping();
   }
 }, 20000);
 heartbeat.unref();
+
+function closeAllWS(code, reason) {
+  for (const ws of wsClients) { try { ws.close(code, reason); } catch (e) { /* deja ferme */ } }
+  wsClients.clear();
+}
+function invalidateAllSessions(reason) {
+  sessions.clear();
+  lockedTokens.clear();
+  wsTickets.clear();
+  closeAllWS(1008, reason);
+}
+
+// Rechargement PIN/SHELL_PIN a chaud. Un PIN vide ou faible en production
+// n'est jamais applique : fail-closed (login desactive ou ancien PIN conserve).
+fs.watchFile(ENV_FILE, { interval: 1000 }, () => {
+  try {
+    const parsed = require('dotenv').parse(fs.readFileSync(ENV_FILE, 'utf8'));
+    const nextPin = normalizePin(parsed.PIN);
+    if (nextPin !== PIN) {
+      if (!nextPin) {
+        PIN = '';
+        invalidateAllSessions('pin_vide');
+        console.error('[securite] PIN vide dans .env : sessions invalidees et login desactive (fail-closed).');
+      } else {
+        const problem = isWeakPin(nextPin);
+        if (problem && !DEV) {
+          console.error('[securite] PIN refuse au rechargement : ' + problem + '. Ancien PIN conserve ; corrigez .env puis redemarrez.');
+        } else {
+          PIN = nextPin;
+          invalidateAllSessions('pin_modifie');
+          console.log('[pin] PIN mis a jour depuis .env (' + PIN.length + ' caracteres). Sessions invalidees, reconnexion requise.');
+        }
+      }
+    }
+    const nextShell = normalizePin(parsed.SHELL_PIN);
+    if (nextShell !== SHELL_PIN) {
+      SHELL_PIN = nextShell;
+      console.log(nextShell
+        ? '[shellpin] SHELL_PIN mis a jour depuis .env.'
+        : '[shellpin] SHELL_PIN retire : commandes shell et actions destructives desactivees.');
+    }
+  } catch (e) { /* fichier en cours d'ecriture, on reessaiera au prochain changement */ }
+});
 
 // ---------- demarrage ----------
 function lanAddresses() {
@@ -1336,8 +1594,8 @@ function start() {
     console.log('  PC Dashboard demarre (' + (Date.now() - t0) + ' ms)');
     console.log('  Local   : http://127.0.0.1:' + PORT);
     for (const ip of ips) console.log('  Reseau  : http://' + ip + ':' + PORT);
-    console.log('  PIN     : ' + (pinFromEnv ? 'charge depuis .env' : 'PAR DEFAUT (1234) — definissez PIN dans .env !') +
-      ' (' + PIN.length + ' caracteres, modifiable a chaud dans .env)');
+    console.log('  PIN     : charge depuis .env (' + PIN.length + ' caracteres, modifiable a chaud)');
+    console.log('  SHELL_PIN : ' + (SHELL_PIN ? 'configure (second PIN requis pour shell/auto/destructif)' : 'ABSENT : actions shell/auto/destructives desactivees'));
     console.log('  QR code a flasher avec l\'iPhone :');
     try {
       require('qrcode-terminal').generate(url, { small: true }, qr => console.log(qr));
@@ -1356,6 +1614,8 @@ function start() {
       }
     }
     wss.close();
+    for (const ws of wsClients) { try { ws.close(1001, 'shutdown'); } catch (e) { /* deja ferme */ } }
+    wsTickets.clear();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 2000).unref();
   };

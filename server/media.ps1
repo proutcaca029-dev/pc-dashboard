@@ -2,6 +2,8 @@ param(
   [Parameter(Mandatory = $true)][ValidateSet('playpause', 'next', 'prev', 'volup', 'voldown', 'mute', 'get')][string]$Action
 )
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$ProgressPreference = 'SilentlyContinue'
 
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 
@@ -57,52 +59,76 @@ function Get-MediaData {
     $info.title = $props.Title
     $info.artist = $props.Artist
     $info.album = $props.AlbumTitle
-    # Pochette : Thumbnail est une reference de flux, il faut l'ouvrir (OpenReadAsync)
     if ($props.Thumbnail) {
       $stType = [Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType=WindowsRuntime]
       $st = Await-Op ($props.Thumbnail.OpenReadAsync()) $stType
-      $net = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($st)
-      $ms = New-Object System.IO.MemoryStream
-      $net.CopyTo($ms)
-      if ($ms.Length -gt 0 -and $ms.Length -lt 1500000) {
-        $info.thumbnail = 'data:' + $st.ContentType + ';base64,' + [Convert]::ToBase64String($ms.ToArray())
+      try {
+        $net = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($st)
+        $ms = New-Object System.IO.MemoryStream
+        try {
+          $net.CopyTo($ms)
+          $ct = [string]$st.ContentType
+          if ($ms.Length -gt 0 -and $ms.Length -lt 1000000 -and $ct -match '^image/(png|jpeg|gif|webp)$') {
+            $info.thumbnail = 'data:' + $ct + ';base64,' + [Convert]::ToBase64String($ms.ToArray())
+          }
+        } finally {
+          if ($ms) { $ms.Dispose() }
+          if ($net) { $net.Dispose() }
+        }
+      } finally {
+        if ($st -and $st.Dispose) { try { $st.Dispose() } catch {} }
       }
     }
-  } catch {}
+  } catch {
+    # Pochette indisponible : on renvoie quand meme l'etat de lecture.
+  }
   return $info
 }
 
-switch ($Action) {
-  'get' {
-    $data = Get-MediaData
-    if (-not $data) { @{ ok=$false; error='no_session' } | ConvertTo-Json -Compress; exit }
-    @{ ok=$true } + $data | ConvertTo-Json -Compress
+try {
+  switch ($Action) {
+    'get' {
+      $data = Get-MediaData
+      if (-not $data) { @{ ok=$false; error='no_session' } | ConvertTo-Json -Compress; exit 0 }
+      @{ ok=$true } + $data | ConvertTo-Json -Compress
+    }
+    'playpause' {
+      $s = Get-Session
+      if (-not $s) { @{ ok=$false; error='no_session' } | ConvertTo-Json -Compress; exit 0 }
+      $pi = $s.GetPlaybackInfo()
+      if ($pi.Controls.IsPlayEnabled) { $s.TryPlayAsync() | Out-Null }
+      elseif ($pi.Controls.IsPauseEnabled) { $s.TryPauseAsync() | Out-Null }
+      else { @{ ok=$false; error='no_control' } | ConvertTo-Json -Compress; exit 0 }
+      Start-Sleep -Milliseconds 700
+      Get-MediaData | ConvertTo-Json -Compress
+    }
+    'next' {
+      $s = Get-Session
+      if (-not $s -or -not $s.GetPlaybackInfo().Controls.IsNextEnabled) { @{ ok=$false; error='no_session_or_control' } | ConvertTo-Json -Compress; exit 0 }
+      $s.TrySkipNextAsync() | Out-Null
+      Start-Sleep -Milliseconds 700
+      Get-MediaData | ConvertTo-Json -Compress
+    }
+    'prev' {
+      $s = Get-Session
+      if (-not $s -or -not $s.GetPlaybackInfo().Controls.IsPreviousEnabled) { @{ ok=$false; error='no_session_or_control' } | ConvertTo-Json -Compress; exit 0 }
+      $s.TrySkipPreviousAsync() | Out-Null
+      Start-Sleep -Milliseconds 700
+      Get-MediaData | ConvertTo-Json -Compress
+    }
+    'volup' {
+      $cur = (& "$PSScriptRoot\volume.ps1" -Action get | ConvertFrom-Json)
+      $next = [Math]::Max(0, [Math]::Min(100, ([int]$cur.volume) + 5))
+      & "$PSScriptRoot\volume.ps1" -Action set -Value $next
+    }
+    'voldown' {
+      $cur = (& "$PSScriptRoot\volume.ps1" -Action get | ConvertFrom-Json)
+      $next = [Math]::Max(0, [Math]::Min(100, ([int]$cur.volume) - 5))
+      & "$PSScriptRoot\volume.ps1" -Action set -Value $next
+    }
+    'mute' { & "$PSScriptRoot\volume.ps1" -Action toggle-mute }
   }
-  'playpause' {
-    $s = Get-Session
-    if (-not $s) { @{ ok=$false; error='no_session' } | ConvertTo-Json -Compress; exit }
-    $pi = $s.GetPlaybackInfo()
-    if ($pi.Controls.IsPlayEnabled) { $s.TryPlayAsync() | Out-Null }
-    elseif ($pi.Controls.IsPauseEnabled) { $s.TryPauseAsync() | Out-Null }
-    else { @{ ok=$false; error='no_control' } | ConvertTo-Json -Compress; exit }
-    Start-Sleep -Milliseconds 700
-    Get-MediaData | ConvertTo-Json -Compress
-  }
-  'next' {
-    $s = Get-Session
-    if (-not $s -or -not $s.GetPlaybackInfo().Controls.IsNextEnabled) { @{ ok=$false; error='no_session_or_control' } | ConvertTo-Json -Compress; exit }
-    $s.TrySkipNextAsync() | Out-Null
-    Start-Sleep -Milliseconds 700
-    Get-MediaData | ConvertTo-Json -Compress
-  }
-  'prev' {
-    $s = Get-Session
-    if (-not $s -or -not $s.GetPlaybackInfo().Controls.IsPreviousEnabled) { @{ ok=$false; error='no_session_or_control' } | ConvertTo-Json -Compress; exit }
-    $s.TrySkipPreviousAsync() | Out-Null
-    Start-Sleep -Milliseconds 700
-    Get-MediaData | ConvertTo-Json -Compress
-  }
-  'volup' { & "$PSScriptRoot\volume.ps1" -Action set -Value (($(& "$PSScriptRoot\volume.ps1" -Action get | ConvertFrom-Json).volume + 5)) }
-  'voldown' { & "$PSScriptRoot\volume.ps1" -Action set -Value (($(& "$PSScriptRoot\volume.ps1" -Action get | ConvertFrom-Json).volume - 5)) }
-  'mute' { & "$PSScriptRoot\volume.ps1" -Action toggle-mute }
+} catch {
+  @{ ok=$false; error=$_.Exception.Message } | ConvertTo-Json -Compress
+  exit 1
 }
