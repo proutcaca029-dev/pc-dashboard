@@ -15,6 +15,9 @@ Tableau de bord de controle PC Windows accessible depuis votre telephone sur le 
 **`.env`** (a la racine, non commite) :
 - `PIN=` : code d'acces (changez la valeur par defaut `1234`)
 - `PORT=` : port du serveur (defaut `3000`)
+- `SESSION_SECRET=` : secrete de session (chaine aleatoire)
+- `SHELL_PIN=` : PIN pour verrouiller/deverrouiller l'ecran (securite/inactivite, vide = desactive)
+- `CLAUDE_API_KEY=`, `CLINE_API_KEY=`, `CUSTOM_AGENT_URL=`, `CUSTOM_AGENT_KEY=` : clefs agents IA (optionnel)
 
 Le PIN est rechauffé a chaud : modifiez `.env` et enregistrez, aucune reconnexion requise (le port demande un redemarrage).
 
