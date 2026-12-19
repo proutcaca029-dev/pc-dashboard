@@ -18,35 +18,55 @@ Configuration
 .env (a la racine, non commite) :
 
 PIN= : code d'acces (changez la valeur par defaut 1234)
+
 PORT= : port du serveur (defaut 3000)
+
 Le PIN est rechauffé a chaud : modifiez .env et enregistrez, aucune reconnexion requise (le port demande un redemarrage).
 
 config.json :
 
 inactivityLockMinutes : minutes d'inactivite avant verrouillage automatique
+
 screenshot.enabled : active/desactive la capture d'ecran (defaut false)
+
 apps : applications lançables depuis le dashboard
+
 protectedProcesses : processus interdits a l'arret
+
 Logs de MAJ
+
 v2.0.2 :
 
 README simplifie et installeur allège
+
 Release GitHub v2.0.2 publie
+
 v2.0.1 :
 
 README simplifie et installeur allège
+
 Release GitHub v2.0.1 publie
+
 v2.0.0 :
 
 Journal d'audit (logs/audit.log, rotation 1 Mo / 5 fichiers, acces protege)
+
 Capture d'ecran (POST /api/screenshot, base64 en memoire, jamais sur disque, 1 capture/5s)
+
 Verrouillage par inactivite + ecran de verrouillage PIN
+
 Blocage apres 5 PIN erronés (30s)
+
 Token de session verifie sur toutes les routes et le WebSocket
+
 Securite
+
 N'exposez jamais ce serveur sur Internet — reseau local uniquement. Ne faites aucune redirection de port sur votre box. L'onglet Kilo donne un acces shell complet au PC a quiconque connait le PIN.
 
 Scripts utiles
+
 npm start : lancer le serveur
+
 npm run check : verifier la syntaxe des fichiers JS
+
 npm test : tests bout-en-bout
