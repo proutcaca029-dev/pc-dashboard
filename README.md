@@ -6,6 +6,16 @@
 
 Tableau de bord de controle PC Windows accessible depuis votre telephone sur le reseau local (PWA, plein ecran). Monitoring temps reel (CPU, RAM, GPU, reseau, disques, processus), controle de session (veille, verrouillage, arret/redemarrage), media (volume CoreAudio), capture d'ecran, journal d'audit et acces a Kilo.
 
+## Aperçu
+
+![Monitoring — PC Dashboard](docs/shots/monitoring.png)
+
+![Agents IA et shell — PC Dashboard](docs/shots/agents-shell.png)
+
+Ces captures sont générées par `.\scripts\capture-readme-shots.ps1` : le script active temporairement `screenshot.enabled`, capture via l'API locale (`/api/login` puis `/api/screenshot` avec le second PIN), puis restaure la configuration et arrête l'instance de test. Si les fichiers sont absents, lancez le script ; il crée `docs/shots/`.
+
+Capture manuelle facultative : `docs/shots/pin-login.png` (écran de connexion) n'est pas fournie pour l'instant ; placez-y une capture si vous souhaitez l'ajouter.
+
 ## Architecture
 
 ```
