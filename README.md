@@ -2,6 +2,18 @@
 
 Tableau de bord de controle PC Windows accessible depuis votre telephone sur le reseau local (PWA, plein ecran). Monitoring temps reel (CPU, RAM, GPU, reseau, disques, processus), controle de session (veille, verrouillage, arret/redemarrage), media (volume CoreAudio), capture d'ecran, journal d'audit et acces a Kilo.
 
+## Aperçu
+
+![PC Dashboard](public/assets/IMG_4848.PNG)
+![PC Dashboard](public/assets/IMG_4849.PNG)
+![PC Dashboard](public/assets/IMG_4850.PNG)
+![PC Dashboard](public/assets/IMG_4851.PNG)
+![PC Dashboard](public/assets/IMG_4852.PNG)
+![PC Dashboard](public/assets/IMG_4853.PNG)
+![PC Dashboard](public/assets/IMG_4854.PNG)
+![PC Dashboard](public/assets/IMG_4855.PNG)
+![PC Dashboard](public/assets/IMG_4856.PNG)
+
 ## Installation rapide (Windows)
 
 1. Installez **Node.js LTS** : https://nodejs.org
