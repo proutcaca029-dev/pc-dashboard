@@ -19,7 +19,6 @@
 
 ## Aperçu
 
-![Capture d'écran du tableau de bord](docs/shots/IMG_4848.PNG)
 
 Les captures ci-dessous sont des images réelles prises depuis un téléphone, versionnées dans `docs/shots/` (828×1792). Elles ne sont pas des maquettes.
 
