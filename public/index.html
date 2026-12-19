@@ -1,0 +1,744 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta id="themeColor" name="theme-color" content="#0b0e14">
+<meta name="description" content="PC Dashboard — monitoring et contrôle de votre PC depuis le mobile, en réseau local.">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="PC Dashboard">
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="icon" type="image/png" href="/icon-192.png">
+<link rel="icon" type="image/png" href="/logo.png" sizes="512x512">
+<title>PC Dashboard</title>
+<script src="/theme-init.js"></script>
+<script defer src="/vendor/chart.umd.min.js"></script>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<!-- ===== Connexion ===== -->
+<div id="login" class="screen">
+  <button class="icon-btn login-theme" type="button" data-theme-toggle aria-label="Passer en thème clair" title="Thème">
+    <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+    <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+  </button>
+  <div class="login-wrap">
+    <div class="login-logo" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.5" width="19" height="13" rx="2.5"/><path d="M8 21h8M12 16.5v4.5"/><path d="M6 9.5l2.5-2.5L12 10l3.5-3L18 9.5" opacity=".75"/></svg>
+    </div>
+    <h1>PC Dashboard</h1>
+    <p class="login-sub">Monitoring et contrôle de votre PC,<br>directement depuis votre mobile.</p>
+    <form id="loginForm" autocomplete="off">
+      <label class="sr-only" for="pinInput">Code PIN</label>
+      <input type="password" id="pinInput" placeholder="Code PIN" maxlength="24"
+             inputmode="numeric" autocomplete="current-password" enterkeyhint="go" required>
+      <div id="loginError" class="error" role="alert" aria-live="polite"></div>
+      <div id="loginNotice" class="notice hidden" role="status"></div>
+      <button type="submit" id="loginBtn" class="btn btn-primary btn-lg">Se connecter</button>
+    </form>
+    <p class="login-hint">Le PIN est défini dans le fichier <code>.env</code> sur le PC.<br>Vous pouvez le modifier à tout moment : il est pris en compte sans redémarrer le serveur.</p>
+    <p class="login-note">Réseau local uniquement · ne jamais exposer le dashboard sur Internet.</p>
+  </div>
+</div>
+
+<!-- ===== Ecran de verrouillage (inactivite) ===== -->
+<div id="lockScreen" class="screen hidden">
+  <div class="login-wrap">
+    <div class="login-logo" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.5" width="19" height="13" rx="2.5"/><path d="M8 21h8M12 16.5v4.5"/><path d="M6 9.5l2.5-2.5L12 10l3.5-3L18 9.5" opacity=".75"/></svg>
+    </div>
+    <h1>Verrouille</h1>
+    <p class="login-sub">Inactivite detectee. Saisissez votre PIN pour reprendre le controle.</p>
+    <form id="lockForm" autocomplete="off">
+      <label class="sr-only" for="lockPinInput">Code PIN</label>
+      <input type="password" id="lockPinInput" placeholder="Code PIN" maxlength="24"
+             inputmode="numeric" autocomplete="current-password" enterkeyhint="go" required>
+      <div id="lockError" class="error" role="alert" aria-live="polite"></div>
+      <button type="submit" id="lockBtn" class="btn btn-primary btn-lg">Deverrouiller</button>
+    </form>
+    <p class="login-hint">Si vous ne connaissez pas le PIN, demandez-le a l'administrateur du PC.</p>
+  </div>
+</div>
+
+<!-- ===== Application ===== -->
+<div id="app" class="screen hidden">
+  <aside class="sidebar">
+    <div class="sidebar-brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.5" width="19" height="13" rx="2.5"/><path d="M8 21h8M12 16.5v4.5"/><path d="M6 9.5l2.5-2.5L12 10l3.5-3L18 9.5" opacity=".75"/></svg>
+      </div>
+      <div class="brand-text">
+        <strong class="brand">PC Dashboard</strong>
+        <span>Contrôle &amp; monitoring</span>
+      </div>
+    </div>
+
+    <nav class="nav" aria-label="Sections">
+      <p class="nav-label">Vue principale</p>
+      <button class="tab active" data-tab="monitoring" role="tab" aria-selected="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M8 21h8M12 17v4"/><path d="M2.5 9h19"/></svg>
+        <span>Monitoring</span>
+      </button>
+      <button class="tab" data-tab="processes" role="tab" aria-selected="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h5v5"/><path d="M19.5 4.5L10 14a2 2 0 0 0-.5 1.4V19a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1v-4.5c0-.9.5-1.7 1.4-2L14 5.5a2 2 0 0 1 3-3z"/></svg>
+        <span>Processus</span>
+      </button>
+      <button class="tab" data-tab="media" role="tab" aria-selected="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M21 12l-5 3.5M10 17l5-3.5"/></svg>
+        <span>Média</span>
+      </button>
+      <p class="nav-label">Outils</p>
+      <button class="tab" data-tab="kilo" role="tab" aria-selected="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 4.6L18.5 9l-4.6 1.9L12 15.5l-1.9-4.6L5.5 9l4.6-1.4z"/><path d="M5 16.5h14"/></svg>
+        <span>Agents IA</span>
+      </button>
+      <button class="tab" data-tab="actions" role="tab" aria-selected="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2.5L5 13.5h5l-1 8 8-11h-5z"/></svg>
+        <span>Actions</span>
+      </button>
+    </nav>
+
+    <div class="sidebar-foot">
+      <div class="live-card">
+        <span class="live-dot" aria-hidden="true"></span>
+        <div><strong>Temps réel</strong><small>WebSocket actif</small></div>
+      </div>
+      <div class="machine-card">
+        <span class="machine-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+        </span>
+        <div><span>Mode</span><strong>Local réseau</strong></div>
+      </div>
+      <div class="sidebar-meta">Réseau local · v2</div>
+    </div>
+  </aside>
+
+  <div class="app-main">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="mobile-brand">
+          <div class="brand-mark small" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.5" width="19" height="13" rx="2.5"/><path d="M8 21h8M12 16.5v4.5"/></svg>
+          </div>
+          <strong>PC Dashboard</strong>
+        </div>
+        <div class="page-heading">
+          <h1 id="pageTitle">Monitoring</h1>
+          <p id="pageSub">État temps réel de la machine</p>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <span id="hostChip" class="chip mono" title="Nom de la machine">—</span>
+        <div id="connStatus" class="conn-pill" title="État de la connexion temps réel">
+          <span class="dot" aria-hidden="true"></span><span id="connText">Connexion…</span>
+        </div>
+        <div class="live-badge" title="Données temps réel">
+          <span class="live-dot" aria-hidden="true"></span><span>Temps réel</span>
+        </div>
+        <button class="icon-btn" type="button" data-theme-toggle aria-label="Passer en thème clair" title="Thème">
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+        </button>
+        <button id="logoutBtn" class="btn btn-logout" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>
+          <span>Déconnexion</span>
+        </button>
+      </div>
+    </header>
+
+    <div id="serverBanner" class="server-banner hidden" role="status">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.3 3.9L2.4 17.4A2 2 0 0 0 4.1 20.4h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+      <div><strong>Serveur inaccessible</strong><span>Les dernières valeurs restent affichées. Vérifiez que le serveur tourne sur le PC et que vous êtes sur le même réseau.</span></div>
+      <button id="retryBanner" class="btn btn-sm btn-ghost" type="button">Réessayer</button>
+    </div>
+
+    <main class="main-content">
+      <div id="alertBanner" class="alert hidden" role="alert" aria-live="polite"></div>
+      <!-- ===== Monitoring ===== -->
+      <section id="tab-monitoring" class="tab-panel">
+        <div class="live-hero">
+          <div class="live-hero-left">
+            <span class="live-dot lg" aria-hidden="true"></span>
+            <div>
+              <p class="eyebrow">Machine</p>
+              <h2 id="heroHost">—</h2>
+            </div>
+          </div>
+          <div class="live-hero-right">
+            <div class="hero-stat"><span>Uptime</span><strong id="uptimeSub">—</strong></div>
+            <div class="hero-stat"><span>Dernière mesure</span><strong id="lastUpdate">—</strong></div>
+            <span class="live-pill"><span class="live-dot" aria-hidden="true"></span> Temps réel</span>
+          </div>
+        </div>
+
+        <div class="kpi-grid" id="kpiGrid">
+          <article class="kpi" data-kpi="cpu">
+            <div class="kpi-head">
+              <div class="kpi-title">
+                <span class="kpi-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>
+                </span>
+                <div><h3>CPU</h3><p id="cpuSub">Chargement…</p></div>
+              </div>
+              <span id="cpuTemp" class="kpi-note">—</span>
+            </div>
+            <div class="kpi-value" id="cpuValue">— %</div>
+            <div class="gauge" id="cpuGauge" data-level="normal"><i id="cpuBar"></i></div>
+            <div class="kpi-foot">
+              <span class="kpi-sub">Cœurs / fréquence</span>
+              <button class="icon-btn" type="button" id="cpuCoresToggle" aria-label="Afficher le détail par cœur" aria-expanded="false" title="Détail par cœur">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+              </button>
+              <canvas class="spark" id="cpuSpark" aria-hidden="true"></canvas>
+            </div>
+            <div id="cpuCoresPanel" class="cpu-core-panel hidden">
+              <div class="cpu-core-label muted small-text">Utilisation par cœur</div>
+              <div class="core-list" id="cpuCoreList"></div>
+            </div>
+          </article>
+
+          <article class="kpi" data-kpi="ram">
+            <div class="kpi-head">
+              <div class="kpi-title">
+                <span class="kpi-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="18" height="10" rx="2"/><path d="M7 7v10M17 7v10M7 12h10"/></svg>
+                </span>
+                <div><h3>RAM</h3><p id="ramSub">— % utilisée</p></div>
+              </div>
+              <span class="kpi-note">Mémoire</span>
+            </div>
+            <div class="kpi-value" id="ramValue">—</div>
+            <div class="gauge" id="ramGauge" data-level="normal"><i id="ramBar"></i></div>
+            <div class="kpi-foot">
+              <span class="kpi-sub">Mémoire vive</span>
+              <canvas class="spark" id="ramSpark" aria-hidden="true"></canvas>
+            </div>
+          </article>
+
+          <article class="kpi" data-kpi="gpu">
+            <div class="kpi-head">
+              <div class="kpi-title">
+                <span class="kpi-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="7" width="19" height="10" rx="2"/><path d="M6 10v4M9 10v4M15 10v4M18 10v4"/></svg>
+                </span>
+                <div><h3>GPU</h3><p id="gpuModel">Détection…</p></div>
+              </div>
+              <span class="kpi-note">Accélération</span>
+            </div>
+            <div class="kpi-value" id="gpuValue">— %</div>
+            <div class="gauge" id="gpuGauge" data-level="normal"><i id="gpuBar"></i></div>
+            <div class="kpi-foot">
+              <span class="kpi-sub" id="gpuSub">VRAM : — · Temp : n/d</span>
+              <canvas class="spark" id="gpuSpark" aria-hidden="true"></canvas>
+            </div>
+          </article>
+
+          <article class="kpi" data-kpi="network">
+            <div class="kpi-head">
+              <div class="kpi-title">
+                <span class="kpi-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8.5h19v7H2z"/><path d="M5 12h3M16 12h3M8.5 9.5v5M15.5 9.5v5"/></svg>
+                </span>
+                <div><h3>Réseau</h3><p id="netSub">Réception / Envoi</p></div>
+              </div>
+              <span class="kpi-note">Débit</span>
+            </div>
+            <div class="kpi-value net-value">
+              <span class="net-stat"><span class="net-arrow down" aria-hidden="true">↓</span><strong id="netDown">—</strong></span>
+              <span class="net-divider" aria-hidden="true">/</span>
+              <span class="net-stat"><span class="net-arrow up" aria-hidden="true">↑</span><strong id="netUp">—</strong></span>
+            </div>
+            <div class="gauge network"><i id="netDownBar"></i><i id="netUpBar"></i></div>
+            <div class="kpi-foot">
+              <span class="kpi-sub" id="netIfaceSub">Interfaces : —</span>
+              <canvas class="spark" id="netSpark" aria-hidden="true"></canvas>
+            </div>
+          </article>
+        </div>
+
+        <div class="monitoring-grid">
+          <div class="charts-col">
+            <div class="card charts-card">
+              <div class="card-head">
+                <div><h2>Historique</h2><p id="chartsSub">Historique · actualisation automatique</p>
+                  <div class="segmented" id="chartPeriod" role="group" aria-label="Période d'historique">
+                    <button class="sort-chip active" data-period="10m" type="button">10 min</button>
+                    <button class="sort-chip" data-period="1h" type="button">1 h</button>
+                    <button class="sort-chip" data-period="24h" type="button">24 h</button>
+                  </div>
+                </div>
+                <span class="badge badge-ok" id="chartsStatus"><span class="live-dot" aria-hidden="true"></span> Live</span>
+              </div>
+              <div id="chartsUnavailable" class="notice warn hidden">Graphiques indisponibles (bibliothèque Chart.js non chargée). Les valeurs des cartes restent actives.</div>
+              <div class="charts-grid">
+                <div class="chart-card">
+                  <div class="chart-head"><span>CPU</span><span class="chart-unit">%</span></div>
+                  <div class="chart-wrap"><canvas id="cpuChart" aria-label="Historique CPU"></canvas></div>
+                </div>
+                <div class="chart-card">
+                  <div class="chart-head"><span>RAM</span><span class="chart-unit">%</span></div>
+                  <div class="chart-wrap"><canvas id="ramChart" aria-label="Historique RAM"></canvas></div>
+                </div>
+                <div class="chart-card">
+                  <div class="chart-head"><span>GPU</span><span class="chart-unit">%</span></div>
+                  <div class="chart-wrap"><canvas id="gpuChart" aria-label="Historique GPU"></canvas></div>
+                </div>
+                <div class="chart-card">
+                  <div class="chart-head"><span>Réseau</span><span class="chart-unit">Ko/s</span></div>
+                  <div class="chart-wrap"><canvas id="netChart" aria-label="Historique réseau"></canvas></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <aside class="info-col">
+            <div class="card info-card">
+              <div class="card-head"><h2>Machine</h2><span class="badge badge-neutral" id="osBadge">Système</span></div>
+              <dl class="info-list">
+                <div><dt>CPU</dt><dd id="infoCpu">—</dd></div>
+                <div><dt>Cœurs / fréquence</dt><dd id="infoCores">—</dd></div>
+                <div><dt>GPU</dt><dd id="infoGpu">—</dd></div>
+                <div><dt>VRAM</dt><dd id="infoVram">—</dd></div>
+                <div><dt>Températures</dt><dd id="infoTemp">—</dd></div>
+                <div><dt>Uptime</dt><dd id="infoUptime">—</dd></div>
+                <div><dt>Interfaces actives</dt><dd id="infoIfaces">—</dd></div>
+              </dl>
+            </div>
+            <div class="card info-card compact">
+              <div class="card-head"><h2>Légende</h2></div>
+              <ul class="legend-list">
+                <li><span class="legend-swatch swatch-normal"></span> Normal (< 50 %)</li>
+                <li><span class="legend-swatch swatch-warn"></span> Élevé (50–79 %)</li>
+                <li><span class="legend-swatch swatch-crit"></span> Critique (≥ 80 %)</li>
+              </ul>
+              <p class="muted small-text">Les jauges utilisent ces seuils. Le réseau est relatif au pic récent.</p>
+            </div>
+          </aside>
+        </div>
+
+        <div class="support-grid">
+          <div class="card span-7">
+            <div class="card-head"><div><h2>Disques</h2><p>Espace utilisé et disponible</p></div></div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Disque</th><th class="hide-sm">Type</th><th>Utilisation</th><th>Libre</th></tr></thead>
+                <tbody id="disksBody"><tr><td colspan="4" class="muted">Chargement…</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="card span-5">
+            <div class="card-head"><div><h2>Interfaces réseau</h2><p>Débit par interface</p></div></div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Interface</th><th>Réception</th><th>Envoi</th></tr></thead>
+                <tbody id="netBody"><tr><td colspan="3" class="muted">Chargement…</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+      <!-- ===== Processus ===== -->
+      <section id="tab-processes" class="tab-panel hidden">
+        <div class="page-head">
+          <div>
+            <h2>Processus</h2>
+            <p>Groupes de processus, ressources et arrêt contrôlé</p>
+          </div>
+          <div class="page-head-actions">
+            <span id="procCount" class="chip mono">—</span>
+            <button id="procRefresh" class="btn btn-ghost" type="button" title="Actualiser la liste">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 6.3"/><path d="M20 4v7h-7"/></svg>
+              Actualiser
+            </button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="proc-toolbar">
+            <div class="search-wrap">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/></svg>
+              <input type="search" id="procSearch" placeholder="Rechercher un processus…" aria-label="Rechercher un processus" enterkeyhint="search">
+              <kbd class="kbd">/</kbd>
+            </div>
+            <div class="segmented proc-sort" id="procSort" role="group" aria-label="Trier les processus">
+              <button class="sort-chip active" data-sort="cpu" type="button">CPU</button>
+              <button class="sort-chip" data-sort="memBytes" type="button">RAM</button>
+              <button class="sort-chip" data-sort="name" type="button">Nom</button>
+            </div>
+          </div>
+          <div id="procError" class="notice error hidden" role="alert"></div>
+          <div class="table-wrap">
+            <table class="data-table proc-table">
+              <thead>
+                <tr>
+                  <th scope="col">Nom</th>
+                  <th scope="col" data-sort="cpu" aria-sort="ascending">CPU <span class="sort-ind" aria-hidden="true">↑</span></th>
+                  <th scope="col" data-sort="memBytes" aria-sort="none">RAM <span class="sort-ind" aria-hidden="true">↕</span></th>
+                  <th scope="col" class="hide-sm" data-sort="count" aria-sort="none">Instances</th>
+                  <th scope="col" class="col-actions">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="procBody"><tr><td colspan="5" class="muted">Chargement…</td></tr></tbody>
+            </table>
+          </div>
+          <div class="table-legend">
+            <span><span class="legend-swatch swatch-normal"></span> % CPU et mémoire : barres relatives</span>
+            <span>Icônes : fermer (arrêt normal) / forcer (arrêt brutal, confirmation requise).</span>
+            <span>Les processus protégés ne peuvent pas être arrêtés.</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===== Média ===== -->
+      <section id="tab-media" class="tab-panel hidden">
+        <div class="page-head">
+          <div>
+            <h2>Média</h2>
+            <p>Lecture système, piste et volume de sortie</p>
+          </div>
+          <span class="badge badge-neutral" id="mediaSourceBadge">SMTC / CoreAudio</span>
+        </div>
+
+        <div class="media-layout">
+          <div class="card media-card">
+            <div class="media-artwork-wrap">
+              <img class="media-artwork" id="mediaArtwork" src="" alt="Pochette du média en cours">
+              <div class="media-icon" id="mediaPlayPauseIcon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4l13 8-13 8z"/></svg>
+              </div>
+              <span class="media-state-badge" id="mediaStateBadge"><span class="live-dot" aria-hidden="true"></span> Aucune session</span>
+            </div>
+            <div class="media-meta">
+              <h2 id="mediaTitle">Contrôle média Windows</h2>
+              <p id="mediaArtist">Lecture, suivant/précédent et volume système</p>
+            </div>
+            <div class="media-controls">
+              <button class="media-btn" type="button" data-action="prev" aria-label="Piste précédente" title="Précédent">
+                <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg>
+              </button>
+              <button class="media-btn primary" id="mediaPlayPauseBtn" type="button" data-action="playpause" aria-label="Lecture" title="Lecture / Pause">
+                <svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4l13 8-13 8z"/></svg>
+              </button>
+              <button class="media-btn" type="button" data-action="next" aria-label="Piste suivante" title="Suivant">
+                <svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg>
+              </button>
+            </div>
+            <div class="volume-row">
+              <div class="volume-head">
+                <label for="volumeSlider">Volume système</label>
+                <span id="volumeLabel" class="mono">— %</span>
+              </div>
+              <div class="volume-controls">
+                <button id="volumeMute" class="icon-btn volume-mute" type="button" aria-label="Couper le son" title="Couper / rétablir le son">
+                  <svg class="icon-vol-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18 6a8.5 8.5 0 0 1 0 12"/></svg>
+                  <svg class="icon-vol-mute" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6 9H3v6h3l5 4z"/><path d="M16 9l6 6M22 9l-6 6"/></svg>
+                </button>
+                <input type="range" id="volumeSlider" min="0" max="100" step="1" value="50" aria-label="Volume système">
+              </div>
+              <div class="volume-scale" aria-hidden="true"><span>0%</span><span>50%</span><span>100%</span></div>
+            </div>
+            <div class="media-foot">
+              <span class="muted small-text">Contrôle via SMTC / CoreAudio</span>
+              <span class="badge badge-ok" id="mediaState">—</span>
+            </div>
+          </div>
+
+          <aside class="card media-info">
+            <div class="card-head"><h2>État de la lecture</h2></div>
+            <dl class="info-list">
+              <div><dt>État</dt><dd id="mediaPlayState">—</dd></div>
+              <div><dt>Précédent</dt><dd id="mediaPrevState">—</dd></div>
+              <div><dt>Suivant</dt><dd id="mediaNextState">—</dd></div>
+              <div><dt>Volume</dt><dd id="mediaVolumeInfo">—</dd></div>
+              <div><dt>Muet</dt><dd id="mediaMutedInfo">—</dd></div>
+            </dl>
+            <div class="media-shortcuts">
+              <h3>Raccourcis</h3>
+              <p><kbd>Espace</kbd> lecture/pause · <kbd>←</kbd> précédent · <kbd>→</kbd> suivant · <kbd>M</kbd> muet</p>
+            </div>
+            <div id="mediaEmpty" class="empty-state hidden">
+              <div class="empty-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 10l4 3-4 3M15 13h4"/></svg>
+              </div>
+              <strong>Aucune application média détectée</strong>
+              <span>Lancez une vidéo ou de la musique sur le PC, puis revenez sur cet onglet.</span>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ===== Agents IA ===== -->
+      <section id="tab-kilo" class="tab-panel hidden">
+        <div class="page-head">
+          <div>
+            <h2>Agents IA</h2>
+            <p>Prompts, commandes shell et suivi des tâches</p>
+          </div>
+          <span class="badge badge-danger">Accès local complet</span>
+        </div>
+
+        <div class="kilo-grid">
+          <div class="card">
+            <div class="card-head">
+              <div><h2>Agent IA</h2><p>Choisir un agent et envoyer un prompt</p></div>
+            </div>
+            <div class="segmented agent-seg" id="agentSelect" role="group" aria-label="Choix de l'agent IA">
+              <button class="sort-chip active" data-agent="kilo" type="button">Kilo <small>local</small></button>
+              <button class="sort-chip" data-agent="claude" type="button">Claude <small>API</small></button>
+              <button class="sort-chip" data-agent="cline" type="button">Cline <small>VS Code</small></button>
+              <button class="sort-chip" data-agent="custom" type="button">Personnalisé <small>API</small></button>
+            </div>
+            <div id="agentSettings" class="muted small-text">Agent sélectionné : Kilo (local)</div>
+            <div id="shellPinWarning" class="alert warn hidden" role="alert">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.3 3.9L2.4 17.4A2 2 0 0 0 4.1 20.4h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+              <div><strong>SHELL_PIN absent : actions sensibles desactivées</strong><span>Définissez SHELL_PIN dans le fichier .env du PC pour réactiver les commandes shell, l'auto-approbation et les actions destructives (second PIN demandé à chaque exécution).</span></div>
+            </div>
+
+            <div class="field">
+              <label for="kiloPrompt">Prompt</label>
+              <textarea id="kiloPrompt" rows="5" maxlength="8000" placeholder="Ex. : Vérifie que le projet fonctionne et corrige les erreurs…" aria-label="Prompt pour l'agent IA"></textarea>
+              <div class="field-foot">
+                <span class="muted small-text"><kbd>Ctrl</kbd>+<kbd>Entrée</kbd> pour envoyer</span>
+                <span class="muted small-text">8000 caractères max</span>
+              </div>
+            </div>
+
+            <div class="check-stack">
+              <label class="check-row">
+                <input type="checkbox" id="kiloContinue" checked>
+                <span class="check-copy"><strong>Continuer la conversation précédente</strong><span class="hint">Sinon : nouvelle session.</span></span>
+              </label>
+              <label class="check-row danger-check" id="autoApproveRow">
+                <input type="checkbox" id="kiloAuto">
+                <span class="check-copy"><strong>Auto-approuver les permissions <span class="badge badge-danger">Dangereux</span></strong><span class="hint">L'agent peut modifier des fichiers et lancer des commandes sans demander.</span></span>
+                <span class="switch" aria-hidden="true"></span>
+              </label>
+            </div>
+            <div id="autoWarning" class="alert warn hidden" role="alert">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.3 3.9L2.4 17.4A2 2 0 0 0 4.1 20.4h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+              <div><strong>Auto-approbation active</strong><span>L'agent agit sans validation. Ne cochez que si vous faites confiance à l'agent et au prompt.</span></div>
+            </div>
+
+            <button id="kiloSendBtn" class="btn btn-primary btn-block" type="button">Envoyer à l'agent</button>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div><h2>Commande shell</h2><p>PowerShell dans le projet sélectionné</p></div>
+              <span class="badge badge-danger">Accès complet</span>
+            </div>
+            <div id="kiloCliInfo" class="muted small-text">Vérification de la CLI Kilo…</div>
+
+            <div class="field">
+              <label for="projectSelect">Projet</label>
+              <select id="projectSelect" aria-label="Projet cible"></select>
+            </div>
+
+            <div class="chip-row" role="group" aria-label="Commandes prédéfinies">
+              <button class="chip-btn kilo-chip" type="button" data-cmd="npm start">npm start</button>
+              <button class="chip-btn kilo-chip" type="button" data-cmd="npm test">npm test</button>
+              <button class="chip-btn kilo-chip" type="button" data-cmd="npm run check">npm run check</button>
+              <button class="chip-btn kilo-chip" type="button" data-cmd="git status">git status</button>
+              <button class="chip-btn kilo-chip" type="button" data-cmd="taskkill /F /IM node.exe; cd F:\pc-dashboard; npm start">Redémarrer Dashboard</button>
+              <button class="chip-btn kilo-chip" type="button" data-cmd="taskkill /F /IM node.exe">Arrêter le Dashboard</button>
+            </div>
+
+            <div class="field">
+              <label for="kiloCmdInput">Commande libre</label>
+              <input type="text" id="kiloCmdInput" placeholder="ex. : npm run dev" maxlength="4000" aria-label="Commande shell libre" enterkeyhint="go">
+            </div>
+            <div class="cmd-row">
+              <label class="sr-only" for="kiloCmdTimeout">Délai maximal de la commande</label>
+              <select id="kiloCmdTimeout" aria-label="Délai maximal de la commande">
+                <option value="120">2 min max</option>
+                <option value="300" selected>5 min max</option>
+                <option value="1800">30 min max</option>
+                <option value="0">Sans limite</option>
+              </select>
+              <button id="kiloCmdBtn" class="btn btn-danger" type="button">Exécuter</button>
+            </div>
+            <p class="muted small-text">Toute commande shell demande confirmation et le second PIN (saisie à chaque exécution, jamais stockée). <kbd>Ctrl</kbd>+<kbd>Entrée</kbd> pour exécuter.</p>
+          </div>
+        </div>
+
+        <div class="card jobs-card">
+          <div class="card-head">
+            <div><h2>Tâches</h2><p>Sortie en direct des prompts et commandes</p></div>
+            <span class="badge badge-neutral">En direct</span>
+          </div>
+          <div id="kiloJobsEmpty" class="empty-state">
+            <div class="empty-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h10M7 13h6M7 17h8"/></svg>
+            </div>
+            <strong>Aucune tâche pour le moment</strong>
+            <span>Les prompts et commandes apparaîtront ici avec leur sortie.</span>
+          </div>
+          <div id="kiloJobs"></div>
+        </div>
+      </section>
+
+      <!-- ===== Actions ===== -->
+<section id="tab-actions" class="tab-panel hidden">
+  <div class="page-head">
+    <div>
+      <h2>Actions</h2>
+      <p>Alimentation et lancement d'applications</p>
+    </div>
+    <span class="badge badge-warning">Confirmation requise</span>
+    <button id="auditToggleBtn" class="btn btn-ghost" type="button" title="Afficher le journal d'actions">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 12h6m-6 4h6m2-5 3 3-3 3"/></svg>
+    </button>
+  </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div><h2>Alimentation</h2><p>Actions système immédiates ou programmées</p></div>
+          </div>
+          <div class="actions-grid">
+            <button class="action-btn" type="button" data-action="lock">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+              <span>Verrouiller</span><small>Immédiat</small>
+            </button>
+            <button class="action-btn" type="button" data-action="sleep">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10z"/></svg>
+              <span>Mettre en veille</span><small>Le PC dormira</small>
+            </button>
+            <button class="action-btn danger" type="button" data-action="shutdown">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v8"/><path d="M6.3 6.5a8 8 0 1 0 11.4 0"/></svg>
+              <span>Éteindre</span><small>Arrêt dans 30 s</small>
+              <span class="badge badge-danger">Critique</span>
+            </button>
+            <button class="action-btn danger" type="button" data-action="restart">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 3v4h-4"/></svg>
+              <span>Redémarrer</span><small>Redémarrage dans 30 s</small>
+              <span class="badge badge-danger">Critique</span>
+            </button>
+            <button class="action-btn warn col-full" type="button" data-action="abort">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/></svg>
+              <span>Annuler l'arrêt programmé</span><small>Interrompt l'extinction / redémarrage</small>
+            </button>
+          </div>
+          <p class="muted small-text">Éteindre / redémarrer se font avec un délai de 30 secondes. « Annuler l'arrêt programmé » permet d'interrompre.</p>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div><h2>Applications</h2><p>Lancer une application configurée sur le PC</p></div>
+          </div>
+          <div id="appsGrid" class="apps-grid"><span class="muted">Chargement…</span></div>
+          <p class="muted small-text">Liste définie dans <code>config.json</code> sur le PC.</p>
+        </div>
+
+        <!-- ===== Capture d'ecran ===== -->
+        <div id="screenshotCard" class="card hidden">
+          <div class="card-head">
+            <div>
+              <h2>Capture d'ecran</h2>
+              <p>Capture de l'ecran principal, envoyee en memoire (jamais sur le disque).</p>
+            </div>
+          </div>
+          <div class="card-body">
+            <div id="screenshotWarning" class="alert warn hidden" role="alert">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.3 3.9L2.4 17.4A2 2 0 0 0 4.1 20.4h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+              <div><strong>Confidentialite</strong><span>La capture inclut tout ce qui s'affiche a l'ecran. Si la session Windows est verrouillee, l'image peut etre noire.</span></div>
+            </div>
+            <button id="screenshotBtn" class="btn btn-primary" type="button">Capturer l'ecran</button>
+            <div id="screenshotResult" class="screenshot-result hidden">
+              <img id="screenshotImg" class="screenshot-img" src="" alt="Capture d'ecran">
+              <p id="screenshotBlackMsg" class="muted small-text hidden">L'image est noire : la session Windows est probablement verrouillee.</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- ===== Journal d'audit ===== -->
+        <div id="auditPanel" class="card hidden">
+            <div class="card-head">
+              <div>
+                <h2>Journal d'actions</h2>
+                <p>Événements de sécurité et d'administration</p>
+              </div>
+              <div class="page-head-actions">
+                <button id="auditRefresh" class="btn btn-ghost" type="button" title="Actualiser le journal">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 6.3"/><path d="M20 4v7h-7"/></svg>
+                </button>
+              </div>
+            </div>
+          <div class="table-wrap">
+            <table class="data-table proc-table">
+              <thead>
+                <tr>
+                  <th scope="col">Heure</th>
+                  <th scope="col">Action</th>
+                  <th scope="col">Cible</th>
+                  <th scope="col" class="hide-sm">Résultat</th>
+                  <th scope="col" class="col-actions">Détail</th>
+                </tr>
+              </thead>
+              <tbody id="auditBody"><tr><td colspan="5" class="muted">Chargement…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <nav class="bottom-nav" aria-label="Sections">
+    <button class="tab active" data-tab="monitoring" role="tab" aria-selected="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M8 21h8M12 17v4"/><path d="M2.5 9h19"/></svg>
+      <span>Monitoring</span>
+    </button>
+    <button class="tab" data-tab="processes" role="tab" aria-selected="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h5v5"/><path d="M19.5 4.5L10 14a2 2 0 0 0-.5 1.4V19a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1v-4.5c0-.9.5-1.7 1.4-2L14 5.5a2 2 0 0 1 3-3z"/></svg>
+      <span>Processus</span>
+    </button>
+    <button class="tab" data-tab="media" role="tab" aria-selected="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M21 12l-5 3.5M10 17l5-3.5"/></svg>
+      <span>Média</span>
+    </button>
+    <button class="tab" data-tab="kilo" role="tab" aria-selected="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 4.6L18.5 9l-4.6 1.9L12 15.5l-1.9-4.6L5.5 9l4.6-1.4z"/><path d="M5 16.5h14"/></svg>
+      <span>Agents IA</span>
+    </button>
+    <button class="tab" data-tab="actions" role="tab" aria-selected="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2.5L5 13.5h5l-1 8 8-11h-5z"/></svg>
+      <span>Actions</span>
+    </button>
+  </nav>
+</div>
+
+<!-- ===== Modale second PIN ===== -->
+<div id="pinModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="pinModalTitle" aria-describedby="pinModalMessage">
+  <div class="modal-card">
+    <h3 id="pinModalTitle">Second PIN requis</h3>
+    <p id="pinModalMessage">Saisissez le second PIN pour autoriser cette action.</p>
+    <input type="password" id="pinModalInput" class="modal-input" autocomplete="off" spellcheck="false"
+           placeholder="Second PIN" aria-label="Second PIN">
+    <p id="pinModalError" class="error hidden" role="alert"></p>
+    <div class="modal-actions">
+      <button id="pinModalCancel" class="btn btn-ghost" type="button">Annuler</button>
+      <button id="pinModalConfirm" class="btn btn-primary" type="button">Valider</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== Modale de confirmation ===== -->
+<div id="modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle" aria-describedby="modalMessage">
+  <div class="modal-card">
+    <h3 id="modalTitle">Confirmer</h3>
+    <p id="modalMessage"></p>
+    <div class="modal-actions">
+      <button id="modalCancel" class="btn btn-ghost" type="button">Annuler</button>
+      <button id="modalConfirm" class="btn btn-primary" type="button">Confirmer</button>
+    </div>
+  </div>
+</div>
+
+<div id="toasts" aria-live="polite"></div>
+<noscript><div class="fatal">JavaScript est requis pour utiliser PC Dashboard.</div></noscript>
+
+<script src="/app.js"></script>
+</body>
+</html>

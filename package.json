@@ -1,0 +1,26 @@
+{
+  "name": "pc-dashboard",
+  "version": "2.0.0",
+  "description": "PC Dashboard : monitoring temps réel (CPU/RAM/GPU/réseau/disques), contrôle du PC (processus, média, volume, actions) et accès distant à Kilo/Cline/Claude depuis un téléphone, sur le réseau local.",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "setup": "powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1",
+    "start:background": "powershell -NoProfile -ExecutionPolicy Bypass -File start.ps1",
+    "dev": "node server/index.js",
+    "check": "node --check server/index.js && node --check public/app.js && node --check public/sw.js && node --check public/theme-init.js && node --check test/smoke.js",
+    "check:ps": "powershell -NoProfile -ExecutionPolicy Bypass -File test/check-powershell.ps1",
+    "check:deps": "npm audit --omit=dev --audit-level=high",
+    "test": "node test/smoke.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "ws": "^8.17.0",
+    "systeminformation": "^5.22.0",
+    "qrcode-terminal": "^0.12.0",
+    "dotenv": "^16.4.5"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

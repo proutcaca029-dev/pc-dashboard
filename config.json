@@ -1,0 +1,86 @@
+{
+  "apps": [
+    {
+      "name": "Bloc-notes",
+      "command": "notepad.exe"
+    },
+    {
+      "name": "Calculatrice",
+      "command": "calc.exe"
+    },
+    {
+      "name": "Explorateur",
+      "command": "explorer.exe"
+    },
+    {
+      "name": "Gestionnaire des tâches",
+      "command": "taskmgr.exe"
+    },
+    {
+      "name": "brave",
+      "command": "brave.exe"
+    }
+  ],
+  "protectedProcesses": [
+    "System",
+    "csrss.exe",
+    "winlogon.exe",
+    "explorer.exe",
+    "services.exe",
+    "lsass.exe",
+    "smss.exe",
+    "spoolsv.exe",
+    "dwm.exe",
+    "svchost.exe"
+  ],
+  "projects": [
+    {
+      "id": "pc-dashboard",
+      "name": "PC Dashboard",
+      "path": ".",
+      "startCmd": "npm start",
+      "testCmd": "npm test",
+      "checkCmd": "npm run check",
+      "default": true
+    }
+  ],
+  "theme": {
+    "name": "Nuit",
+    "accent": "#5aa2ff",
+    "danger": "#f2555a",
+    "green": "#3ecf8e",
+    "orange": "#f0b429",
+    "bg": "#0e1217",
+    "card": "#151a21",
+    "border": "#262f3a",
+    "muted": "#8b97a6",
+    "fg": "#e8edf3"
+  },
+  "ui": {
+    "tabs": {
+      "monitoring": { "label": "Monitoring", "enabled": true },
+      "processes": { "label": "Processus", "enabled": true },
+      "media": { "label": "Média", "enabled": true },
+      "kilo": { "label": "Agents IA", "enabled": true },
+      "actions": { "label": "Actions", "enabled": true }
+    },
+    "cards": {
+      "monitoring": { "cpu": true, "ram": true, "gpu": true, "network": true, "disks": true, "interfaces": true, "charts": true },
+      "actions": { "power": true, "apps": true }
+    },
+    "brand": "PC Dashboard"
+  },
+  "inactivityLockMinutes": 30,
+  "alerts": {
+    "cpu": 85,
+    "ram": 90,
+    "gpu": 90,
+    "temp": 80,
+    "disk": 90,
+    "forSec": 10
+  },
+  "screenshot": {
+    "enabled": false,
+    "requireShellPin": true
+  }
+}
