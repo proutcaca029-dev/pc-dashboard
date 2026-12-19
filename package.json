@@ -11,6 +11,7 @@
     "check": "node --check server/index.js && node --check public/app.js && node --check public/sw.js && node --check public/theme-init.js && node --check test/smoke.js",
     "check:ps": "powershell -NoProfile -ExecutionPolicy Bypass -File test/check-powershell.ps1",
     "check:deps": "npm audit --omit=dev --audit-level=high",
+    "check:all": "npm run check && npm run check:ps && npm run check:deps && npm test",
     "test": "node test/smoke.js"
   },
   "dependencies": {

@@ -277,16 +277,17 @@ Notes:
 
 ---
 
-## 11. Files changed (working tree, uncommitted)
+## 11. Files changed by this update
 
 - `server/index.js` — auth/PIN, rate limiting, sessions/lock, WS tickets, shell gate, screenshot, audit redaction, headers/CSP/body limit, hot reload, process kill protections.
 - `server/media.ps1` — fixed invalid `switch` cases; volume/mute/get/playback handling.
 - `server/screenshot.ps1` — fixed `New-Object` argument syntax; PNG capture.
 - `server/metrics-worker.ps1`, `server/volume.ps1` — UTF-8/output/error handling and metric recovery (reviewed/tested via API).
-- `public/app.js`, `public/index.html`, `public/style.css`, `public/sw.js`, `public/theme-init.js`, `vendor/chart.umd.min.js` — lock/token handling, second-PIN modal, WS tickets, safe images, CSP-friendly asset loading, PWA cache updates.
+- `public/app.js`, `public/index.html`, `public/style.css`, `public/sw.js`, `public/theme-init.js`, `public/logo.png` — lock/token handling, second-PIN modal, WS tickets, safe images, CSP-friendly asset loading, PWA cache updates, logo integration and glass surfaces.
 - `setup.ps1`, `start.ps1` — secret rotation/CSPRNG, optional ACL hardening, install/audit, PID/log/health management.
-- `config.json`, `.env.example`, `package.json`/lock — secure defaults, project path, screenshot option, scripts/deps.
-- `public/logo.png`, `public/manifest.json`, `public/sw.js`, `public/index.html` — logo asset, PWA icon/manifest entry, precache version bump and favicon.
+- `config.json`, `.env.example`, `package.json`/`package-lock.json` — secure defaults, project path, screenshot option, scripts/deps, committed lockfile for reproducible installs.
+- `docs/SECURITY_AUDIT.md`, `README.md`, `docs/shots/IMG_*.PNG` — audit relocated under `docs/`, README rewrite with real screenshots, consolidated screenshots.
+- `scripts/capture-readme-shots.ps1` — optional README screenshot generation via the local API.
 - `test/smoke.js`, `test/check-powershell.ps1` — expanded regression coverage (second PIN, lock matrix, WS tickets, weak/missing PIN, CSP/headers, metrics data, screenshot PNG, PowerShell checks).
 
-No commits were created. Commit only after review, and never commit `.env` or logs containing secrets.
+See the Git history for commits. Never commit `.env` or logs containing secrets.
