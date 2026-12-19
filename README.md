@@ -52,6 +52,22 @@ Les captures ci-dessous sont des images réelles prises depuis un téléphone, v
 
 `.env` est ignoré par Git : ne le committez pas. Après modification des secrets, redémarrez le serveur, ou laissez le rechargement à chaud s'appliquer et vérifiez l'invalidation des sessions.
 
+## Accès depuis un autre réseau (VPN)
+
+**Règle d'or : pas d'exposition directe sur Internet et pas de redirection de port (port forwarding) sur la box/routeur.** Le dashboard écoute sur `127.0.0.1` par défaut, utilise un PIN partagé (pas de MFA, pas de comptes utilisateurs) et ne doit être joignable que depuis un réseau de confiance.
+
+Le moyen le plus simple pour y accéder depuis un autre réseau :
+
+1. Sur le PC hôte, démarrez le dashboard :
+   ```powershell
+   .\start.ps1
+   ```
+2. Installez **Tailscale** (ou WireGuard / ZeroTier) sur le PC hôte et sur l'appareil distant, avec le même compte.
+3. Depuis l'appareil distant, ouvrez `http://<IP-Tailscale-du-PC-hôte>:3000`. Aucun port n'est ouvert sur Internet.
+4. Connectez-vous avec le `PIN` généré par `.\setup.ps1`. Le `SHELL_PIN` protège la capture d'écran, l'arrêt/veille/redémarrage, les processus et les commandes shell.
+
+Option avancée : reverse proxy TLS derrière VPN/LAN avec `HOST=127.0.0.1`, `TRUST_PROXY` borné (`0`–`5` ou `loopback` ; `true` refusé), `ALLOWED_HOSTS` restreint et pare-feu sur le port.
+
 ## Architecture
 
 ```
