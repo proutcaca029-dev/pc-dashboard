@@ -143,6 +143,17 @@ Le script `.\scripts\capture-readme-shots.ps1` peut générer deux captures supp
 - `npm run check:all` : tous les contrôles précédents + tests.
 - `.\scripts\capture-readme-shots.ps1` : génère des captures README (PIN/SHELL_PIN et commutateur manuel requis pour la seconde).
 
+### Accès depuis un autre réseau (VPN)
+
+Ne jamais exposer le serveur directement sur Internet et ne pas configurer de redirection de port (port forwarding) sur la box ou le routeur.
+
+1. Démarrer `pc-dashboard` sur le PC hôte (`.\start.ps1`).
+2. Installer **Tailscale** (ou WireGuard / ZeroTier) sur le PC hôte et sur l'appareil distant avec le même compte.
+3. Ouvrir `http://<IP-Tailscale-du-PC-hôte>:3000` depuis l'appareil distant (sans ouvrir de port sur Internet).
+4. Se connecter avec le `PIN` ; `SHELL_PIN` reste requis pour la capture d'écran, l'arrêt de processus, l'extinction/redémarrage et les commandes shell.
+
+**Option avancée** : reverse proxy avec TLS derrière un VPN ou un LAN, en gardant `HOST=127.0.0.1`, un `TRUST_PROXY` borné et `ALLOWED_HOSTS` restreint.  
+
 ## Arborescence
 
 ```
