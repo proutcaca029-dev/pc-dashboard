@@ -1,4 +1,4 @@
-   # PC Dashboard — v2
+# PC Dashboard — v2
 
 **Un tableau de bord de contrôle de PC Windows accessible depuis un iPhone ou n'importe quel appareil sur votre réseau local** : monitoring temps réel (CPU, RAM, GPU, réseau, disques, processus), contrôle de la session (veille, verrouillage, arrêt/redémarrage), média (lecture/pause, volume) et accès à des agents IA distants (Kilo, Claude, Cline) depuis votre téléphone. Pensé pour être ajouté à l'écran d'accueil (PWA, plein écran).
 
@@ -33,11 +33,15 @@ npm start
 - **Erreurs visibles** : plus aucun échec silencieux — toasts, messages de l'écran de connexion (tentatives restantes, blocage temporaire), pastille d'état de connexion temps réel.
 - **Interface refondue** : cartes avec jauges, graphiques d'historique (60 mesures), modales de confirmation, cibles tactiles ≥ 48 px, zone de sécurité iPhone, respect de `prefers-reduced-motion`.
 - **PWA** : `manifest.json` + service worker (la page et les scripts sont revalidés en réseau d'abord, donc une correction est visible immédiatement).
+- **Capture d'écran** : `POST /api/screenshot` capture l'écran du PC (base64, jamais écrit sur disque), désactivée par défaut (`config.screenshot.enabled`), limitée à 1 capture / 5 s, protégée par authentification et token de session valide.
+- **Journal d'audit** : `logs/audit.log` (1 ligne JSON par événement, rotation 1 Mo / 5 fichiers) — login ok/échec, logout, `process_kill`, `action_shutdown/restart/sleep/lock`, `app_launch`. Aucun mot de passe, clé API ni contenu de prompt n'est journalisé. Accès protégé (`GET /api/audit`).
+- **Verrouillage par inactivité** : après `inactivityLockMinutes` d'inactivité, l'écran de verrouillage s'affiche (PIN pour déverrouiller). Verrouillage manuel aussi disponible. Après 5 PIN incorrects, blocage 30 s. Les WebSocket rejetent les tokens de session verrouillés.
 
 ## Stack
 
 - Backend : Node.js 20+, Express, `ws` (WebSocket)
 - Infos système : `systeminformation` (infos statiques, GPU, processus), compteurs de performance .NET via worker PowerShell persistant (CPU/RAM/réseau temps réel), CoreAudio via `server/volume.ps1` (volume)
+- Capture d'écran : `server/screenshot.ps1` (System.Drawing + CopyFromScreen, base64 en mémoire)
 - QR code : `qrcode-terminal`
 - Config : `dotenv`, `config.json`
 - Frontend : HTML/CSS/JS vanille, Chart.js (CDN, axe catégorie — aucun adaptateur de dates requis), thème sombre, mobile-first
@@ -86,6 +90,8 @@ SESSION_SECRET=<longue chaîne aléatoire>
    - `projects` : projets pilotes depuis le dashboard (chemin + commandes start/test/check). Sélecteur dans l'onglet Agents IA.
    - `theme` : couleurs (accent, danger, green, orange, bg, card, border, muted, fg) appliquées automatiquement
    - `ui` : onglets (`enabled`, `label`) et cartes visibles (`cards`), nom de marque
+   - `inactivityLockMinutes` : minutes d'inactivité avant verrouillage automatique de l'écran
+   - `screenshot.enabled` : active/désactive la capture d'écran (`false` par défaut)
 
 3. Agents IA : le sélecteur fonctionne avec **Kilo** local. Pour **Claude** / **Cline** / **Personnalisé**, définissez les clés dans `.env` :
    - Claude : `CLAUDE_API_KEY=...`
@@ -134,6 +140,8 @@ Si la connexion depuis l'iPhone échoue, autoriser Node.js sur les réseaux priv
 | « Le port 3000 est deja utilise » (`EADDRINUSE`) | Une autre instance du dashboard tourne déjà (autre terminal, ou lancement en arrière-plan). Ouvrez http://127.0.0.1:3000 si le dashboard répond, sinon arrêtez l'autre instance puis relancez. Pour un autre port, changez `PORT` dans `.env` puis redémarrez. |
 | Graphiques vides mais valeurs OK | Chart.js n'a pas pu être chargé (CDN injoignable depuis le mobile) : un bandeau l'indique, les valeurs restent live. |
 | Température CPU « n/d » | Aucun capteur thermique lisible sur ce PC (fréquent) : affichage honnête plutôt qu'une valeur inventée. |
+| Capture d'écran indisponible | `config.screenshot.enabled` est à `false` (défaut) : mettez-le à `true` dans `config.json` et relancez le serveur. Limité à 1 capture / 5 s. |
+| Écran verrouillé après inactivité | Saisissez le PIN sur l'écran de verrouillage pour déverrouiller. Délai configurable via `inactivityLockMinutes` dans `config.json`. |
 
 ## Démarrage automatique avec Windows (optionnel)
 
@@ -155,7 +163,9 @@ Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -Comm
 - **Média** : play/pause, suivant, précédent (touches média Windows injectées via `SendInput`), **volume système lu et réglé exactement** (CoreAudio), état muet réel.
 - **Kilo distant** (onglet « Kilo ») : envoyer un prompt à Kilo Code (`kilo run`, session continuée ou nouvelle, auto-approbation des permissions optionnelle) et lancer des commandes shell PowerShell (prédéfinies — `npm start`, `npm test`, `npm run check`, `git status`, `Redémarrer Dashboard`, `Arrêter le Dashboard` — ou libres avec confirmation), dans `F:\pc-dashboard`. `Redémarrer Dashboard` arrête l'instance courante (tous les processus `node.exe`) puis relance `npm start` ; `Arrêter le Dashboard` arrête le serveur (tous les processus `node.exe`). Les tâches tournent en arrière-plan : sortie capturée en direct, délai maximal réglable, bouton d'arrêt.
 - **Actions rapides** : verrouiller, veille, éteindre, redémarrer (confirmation + délai d'annulation de 30 s), annuler l'arrêt, lancer une application configurée.
-- **Sécurité** : authentification PIN (comparaison à temps constant, PIN accepté en chaîne ou en nombre), blocage après 5 échecs, rechargement du PIN à chaud avec invalidation des sessions, token de session vérifié sur toutes les routes et le WebSocket, en-têtes de sécurité (CSP, `nosniff`, anti-framing), échappement HTML systématique côté client. **Attention** : l'onglet Kilo donne un accès shell complet au PC à toute personne connaissant le PIN — réseau local uniquement, PIN fort, ne jamais exposer le dashboard sur Internet.
+- **Capture d'écran** : capture de l'écran du PC au format base64 (jamais écrit sur disque), limitée à 1 capture / 5 s, désactivée par défaut, protégée par authentification.
+- **Journal d'audit** : `logs/audit.log` — login ok/échec, logout, `process_kill`, actions (éteindre/redémarrer/veille/verrouiller), lancement d'apps. Rotation 1 Mo / 5 fichiers. Aucun secret journalisé. Accès protégé.
+- **Sécurité** : authentification PIN (comparaison à temps constant, PIN accepté en chaîne ou en nombre), blocage après 5 échecs, rechargement du PIN à chaud avec invalidation des sessions, token de session vérifié sur toutes les routes et le WebSocket, en-têtes de sécurité (CSP, `nosniff`, anti-framing), échappement HTML systématique côté client, verrouillage par inactivité. **Attention** : l'onglet Kilo donne un accès shell complet au PC à toute personne connaissant le PIN — réseau local uniquement, PIN fort, ne jamais exposer le dashboard sur Internet.
 
 ## Structure du projet
 
@@ -164,29 +174,31 @@ setup.ps1             installation automatique (vérifie Node.js, npm install, c
 start.ps1             lance le serveur (arrière-plan avec logs, ou -foreground en premier plan)
 
 server/
-  index.js            serveur HTTP + WebSocket + toutes les routes API (monitoring, processus, média, kilo/agents, actions)
+  index.js            serveur HTTP + WebSocket + toutes les routes API (monitoring, processus, média, kilo/agents, actions, audit, capture d'écran, verrouillage)
   metrics-worker.ps1  worker PowerShell persistant : compteurs de performance CPU/RAM/réseau (~1 mesure/s)
   volume.ps1          lecture/réglage du volume système (CoreAudio)
   media.ps1           touches média (play/pause/skip) via SendInput
+  screenshot.ps1      capture d'écran (System.Drawing, base64 en mémoire, jamais sur disque)
 
 public/
-  index.html          interface (écran PIN + application, 5 onglets)
+  index.html          interface (écran PIN + application, 5 onglets, écran de verrouillage)
   style.css           thème sombre, responsive, mobile-first, PWA
-  app.js              logique front : WebSocket temps réel, graphiques, processus, média, agents IA, actions
+  app.js              logique front : WebSocket temps réel, graphiques, processus, média, agents IA, actions, verrouillage/inactivité
   sw.js               service worker (PWA)
   manifest.json       manifest PWA
   icon-192.png / icon-512.png   icônes PWA
 
 test/
-  smoke.js            tests bout-en-bout (npm test) : login, monitoring, processus, WebSocket, volume, kilo, apps
+  smoke.js            tests bout-en-bout (npm test) : login, monitoring, processus, WebSocket, volume, kilo, apps, verrouillage, capture d'écran
 
 .env                  configuration (PIN, port, clés API) — à créer depuis .env.example (jamais commité)
 .env.example          exemple de configuration
 .gitignore            ignore node_modules/, .env, logs/, *.log
-config.json           apps, projets, thème, UI, processus protégés
+config.json           apps, projets, thème, UI, processus protégés, inactivité, capture d'écran
 package.json          dépendances et scripts (start, setup, start:background, check, test)
 package-lock.json     verrouillage des dépendances (commité)
 logs/                 journaux du serveur si lancé via start.ps1 (optionnel)
+logs/audit.log        journal d'audit (rotation 1 Mo / 5 fichiers)
 README.md             ce fichier
 ```
 
@@ -196,5 +208,6 @@ README.md             ce fichier
 npm run check   # vérification de syntaxe de tous les fichiers JS
 npm test        # démarre un serveur de test (port 3199, PIN de test) et vérifie de bout en bout :
                 # login bon/mauvais PIN, PIN numérique, session, monitoring, processus,
-                # processus protégés, WebSocket authentifié et rejeté, volume réel, apps, logout
+                # processus protégés, WebSocket authentifié et rejeté, volume réel, apps,
+                # verrouillage/déverrouillage, capture d'écran, journal d'audit
 ```
