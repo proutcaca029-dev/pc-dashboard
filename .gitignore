@@ -2,7 +2,7 @@ node_modules/
 .env
 logs/
 *.log
+.DS_Store
 .DS_Thumbs
 Thumbs.db
-package-lock.json
 npm-debug.log*

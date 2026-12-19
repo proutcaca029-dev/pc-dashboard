@@ -87,6 +87,8 @@ function killTree(pid) {
 }
 
 async function main() {
+  const cfgPath = path.join(__dirname, '..', 'config.json');
+  const originalConfig = fs.readFileSync(cfgPath, 'utf8');
   const serverFile = path.join(__dirname, '..', 'server', 'index.js');
   const child = spawn(process.execPath, [serverFile], {
     cwd: os.tmpdir(), /* prouve que le .env est chargé via un chemin absolu */
@@ -458,8 +460,6 @@ async function main() {
     // Capture d'ecran : requireShellPin doit exiger le second PIN.
     // config.json desactive la capture par defaut : on active temporairement
     // enabled=true sur un serveur auxiliaire, puis on restaure le fichier.
-    const cfgPath = path.join(__dirname, '..', 'config.json');
-    const originalConfig = fs.readFileSync(cfgPath, 'utf8');
     const shotPort = PORT + 7;
     let shotChild = null;
     try {
@@ -481,8 +481,11 @@ async function main() {
         Buffer.from(shotOk.data.image.split(',')[1], 'base64')[0] === 0x89;
       check('screenshot avec second PIN valide -> 200 + PNG', shotPng, shotOk.status + ' ' + JSON.stringify(shotOk.data && shotOk.data.error));
     } finally {
-      if (shotChild) await killTree(shotChild.pid);
-      fs.writeFileSync(cfgPath, originalConfig);
+      try {
+        fs.writeFileSync(cfgPath, originalConfig);
+      } finally {
+        if (shotChild) await killTree(shotChild.pid);
+      }
     }
 
     // 5 mauvais PIN sur /api/unlock -> blocage (429 au 5eme)
@@ -554,7 +557,13 @@ async function main() {
     console.error('ERREUR FATALE:', e.message);
   } finally {
     clearTimeout(watchdog);
-    for (const c of auxChildren) { try { c.kill(); } catch (e) { /* deja arrete */ } }
+    try {
+      fs.writeFileSync(cfgPath, originalConfig);
+    } catch (e) {
+      failures += 1;
+      console.error('RESTAURATION CONFIG:', e.message);
+    }
+    for (const c of auxChildren) { try { await killTree(c.pid); } catch (e) { /* deja arrete */ } }
     await killTree(child.pid);
   }
 
