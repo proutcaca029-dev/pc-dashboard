@@ -2,12 +2,19 @@ PC Dashboard
 Tableau de bord de controle PC Windows accessible depuis votre telephone sur le reseau local (PWA, plein ecran). Monitoring temps reel (CPU, RAM, GPU, reseau, disques, processus), controle de session (veille, verrouillage, arret/redemarrage), media (volume CoreAudio), capture d'ecran, journal d'audit et acces a Kilo.
 
 Installation rapide (Windows)
+
 Installez Node.js LTS : https://nodejs.org
+
 Double-cliquez sur setup.ps1 (si Windows bloque : clic droit -> « Executer avec PowerShell »).
+
 Lancez npm start (ou double-cliquez sur start.ps1).
+
 Ouvrez l'URL affichee (ou flashez le QR code) sur votre telephone et saisissez le PIN.
+
 Ajoutez a l'ecran d'accueil : Safari -> Partager -> « Sur l'ecran d'accueil ».
+
 Configuration
+
 .env (a la racine, non commite) :
 
 PIN= : code d'acces (changez la valeur par defaut 1234)
