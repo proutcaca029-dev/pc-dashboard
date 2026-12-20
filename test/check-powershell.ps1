@@ -57,7 +57,30 @@ if (Test-Path $pkgPath) {
   }
 }
 
-# 4) Audits de dependances (optionnel / reseau)
+# 4) Scripts setup.ps1 / start.ps1 (secrets, sante, encodage)
+$setup = Join-Path $root 'setup.ps1'
+$start = Join-Path $root 'start.ps1'
+if (Test-Path $setup) {
+  $setupText = Get-Content -LiteralPath $setup -Raw
+  if ($setupText -match 'Get-Random') { Fail 'setup.ps1: Get-Random utilise pour un secret (utiliser RandomNumberGenerator)' }
+  if ($setupText -notmatch 'System\.Security\.Cryptography\.RandomNumberGenerator') { Fail 'setup.ps1: [System.Security.Cryptography.RandomNumberGenerator] absent' }
+  if ($setupText -notmatch '\[switch\]\$Check') { Fail 'setup.ps1: parametre -Check manquant' }
+  if ($setupText -notmatch '\[switch\]\$DryRun') { Fail 'setup.ps1: parametre -DryRun manquant' }
+  if ($setupText -notmatch 'Set-Location') { Fail 'setup.ps1: Set-Location manquant' }
+  if ($setupText -notmatch '\$PSScriptRoot') { Fail 'setup.ps1: $PSScriptRoot non utilise' }
+  if ($setupText -match 'PIN\s*:.*\$newPin') { Fail 'setup.ps1: PIN affiche en clair (utiliser Write-SecretSafe / [masque])' }
+  if ($setupText -match 'New-Object Random') { Fail 'setup.ps1: RNG non cryptographique (New-Object Random)' }
+}
+if (Test-Path $start) {
+  $startText = Get-Content -LiteralPath $start -Raw
+  if ($startText -notmatch '\[switch\]\$Restart') { Fail 'start.ps1: parametre -Restart manquant' }
+  if ($startText -notmatch 'Test-Health') { Fail 'start.ps1: Test-Health manquant' }
+  if ($startText -notmatch 'while\s*\(') { Fail 'start.ps1: boucle d attente autour de Test-Health manquante (pas seulement Start-Sleep)' }
+  if ($startText -notmatch '\[Console\]::OutputEncoding') { Fail 'start.ps1: [Console]::OutputEncoding (UTF-8) manquant' }
+  if ($startText -match 'New-Object Random') { Fail 'start.ps1: RNG non cryptographique (New-Object Random)' }
+}
+
+# 5) Audits de dependances (optionnel / reseau)
 if ($FailOnAudit) {
   Push-Location $root
   try {
@@ -70,6 +93,6 @@ if ($failures.Count -gt 0) {
   foreach ($f in $failures) { Write-Host "FAIL  $f" }
   exit 1
 }
-Write-Host 'OK  checks PowerShell/secrets/config/package.json'
+Write-Host 'OK  checks PowerShell/secrets/config/package.json/setup/start'
 if ($FailOnAudit) { Write-Host 'OK  npm audit (high/critical)' }
 exit 0

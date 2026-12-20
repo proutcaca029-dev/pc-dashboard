@@ -252,6 +252,13 @@ async function main() {
     const hasSession = mediaGet.status === 200 && mediaGet.data.ok === true;
     if (hasSession) {
       check('media get -> session active + titre', mediaGet.data.title !== undefined, JSON.stringify(mediaGet.data));
+      // pause requiert une lecture active : on s'assure d'etre en lecture avant de mettre en pause
+      if (mediaGet.data.status !== 'Playing') {
+        const ppForce = await req('POST', '/api/media', { action: 'playpause' }, token);
+        check('media playpause (force lecture) -> ok', ppForce.status === 200 && ppForce.data.ok === true, JSON.stringify(ppForce));
+      }
+      const ps = await req('POST', '/api/media', { action: 'pause' }, token);
+      check('media pause -> ok + statut Paused', ps.status === 200 && ps.data.ok === true && ps.data.status === 'Paused', JSON.stringify(ps));
       const pp1 = await req('POST', '/api/media', { action: 'playpause' }, token);
       check('media playpause -> ok', pp1.status === 200 && pp1.data.ok === true, JSON.stringify(pp1));
       const pp2 = await req('POST', '/api/media', { action: 'playpause' }, token);

@@ -5,8 +5,8 @@
   "main": "server/index.js",
   "scripts": {
     "start": "node server/index.js",
-    "setup": "powershell -NoProfile -ExecutionPolicy Bypass -File setup.ps1",
-    "start:background": "powershell -NoProfile -ExecutionPolicy Bypass -File start.ps1",
+    "setup": "powershell -NoProfile -ExecutionPolicy RemoteSigned -File setup.ps1",
+    "start:background": "powershell -NoProfile -ExecutionPolicy RemoteSigned -File start.ps1",
     "dev": "node server/index.js",
     "check": "node --check server/index.js && node --check public/app.js && node --check public/sw.js && node --check public/theme-init.js && node --check test/smoke.js",
     "check:ps": "powershell -NoProfile -ExecutionPolicy Bypass -File test/check-powershell.ps1",
