@@ -275,6 +275,9 @@ const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 setInterval(() => {
   const now = Date.now();
   for (const [token, exp] of sessions) if (exp <= now) sessions.delete(token);
+  // Ne laisse pas un token verrouille ou expire dans lockedTokens : evite toute fuite de memoire
+  // et toute reference residuelle a une session invalide.
+  for (const token of lockedTokens) if (!sessions.has(token)) lockedTokens.delete(token);
 }, 60 * 1000).unref();
 
 // ---------- cache processus (si.processes() est lent : WMI) ----------
@@ -452,7 +455,24 @@ function requireSession(req, res, next, allowLocked) {
   next();
 }
 
-app.get('/api/health', (req, res) => res.json({ ok: true, uptimeSec: Math.round(process.uptime()) }));
+app.get('/api/health', (req, res) => {
+  res.json({
+    ok: true,
+    uptimeSec: Math.round(process.uptime()),
+    worker: {
+      alive: !!workerProc && workerProc.exitCode === null,
+      lastStatsAt: lastStats ? lastStats.ts : null
+    },
+    config: {
+      pinConfigured: Boolean(PIN),
+      shellPinConfigured: Boolean(SHELL_PIN),
+      screenshot: {
+        enabled: Boolean(config.screenshot && config.screenshot.enabled === true),
+        requireShellPin: Boolean(config.screenshot && config.screenshot.requireShellPin === true)
+      }
+    }
+  });
+});
 
 // ---------- middleware auth + verrouillage (global sur /api) ----------
 // Fail-closed : toute route /api non explicitement publique exige une session
@@ -985,7 +1005,7 @@ app.post('/api/process/kill', requireAuth, async (req, res) => {
 // ---------- media / volume ----------
 // Touches multimedia via SMTC (media.ps1) : controle session Windows active.
 // SendKeys envoyait le caractere Unicode a la fenetre active, sans effet.
-const MEDIA_ACTIONS = new Set(['get', 'playpause', 'next', 'prev', 'volup', 'voldown', 'mute']);
+const MEDIA_ACTIONS = new Set(['get', 'playpause', 'pause', 'next', 'prev', 'volup', 'voldown', 'mute']);
 
 // Cache volume (CoreAudio) pour eviter de relancer PowerShell a chaque requete.
 let volumeCache = null;
@@ -1571,8 +1591,12 @@ function lanAddresses() {
   const out = [];
   const ifaces = os.networkInterfaces();
   for (const name of Object.keys(ifaces)) {
+    const isVirtual = /^(vEthernet|VMware|VirtualBox|Hyper-V|wsl)/i.test(name);
+    if (isVirtual && !/tailscale/i.test(name)) continue;
     for (const iface of ifaces[name] || []) {
-      if (iface.family === 'IPv4' && !iface.internal && !iface.address.startsWith('169.254')) out.push(iface.address);
+      if (iface.family === 'IPv4' && !iface.internal && !iface.address.startsWith('169.254')) {
+        out.push({ address: iface.address, interface: name, isTailscale: /tailscale/i.test(name) });
+      }
     }
   }
   return out;
@@ -1590,10 +1614,15 @@ function start() {
     const ips = lanAddresses();
     const primary = ips[0] || '127.0.0.1';
     const url = 'http://' + primary + ':' + PORT;
+    const tailscaleIp = ips.find(i => i.isTailscale);
     console.log('');
     console.log('  PC Dashboard demarre (' + (Date.now() - t0) + ' ms)');
     console.log('  Local   : http://127.0.0.1:' + PORT);
-    for (const ip of ips) console.log('  Reseau  : http://' + ip + ':' + PORT);
+    for (const ip of ips) {
+      const label = ip.isTailscale ? ' Tailscale :' : ' Reseau  :';
+      console.log(label + ' http://' + ip.address + ':' + PORT + ' (' + ip.interface + ')');
+    }
+    if (tailscaleIp) console.log('  Tailscale IP detectee : ' + tailscaleIp.address + ':' + PORT);
     console.log('  PIN     : charge depuis .env (' + PIN.length + ' caracteres, modifiable a chaud)');
     console.log('  SHELL_PIN : ' + (SHELL_PIN ? 'configure (second PIN requis pour shell/auto/destructif)' : 'ABSENT : actions shell/auto/destructives desactivees'));
     console.log('  QR code a flasher avec l\'iPhone :');

@@ -15,7 +15,7 @@ kbd,.kbd{border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;
 
 #app{display:flex;min-height:100vh}
 
-.btn,.chip-btn,.sort-chip,.icon-btn,.media-btn,.action-btn{font:inherit;color:inherit;cursor:pointer;border:1px solid var(--line);background:var(--s1);transition:background .15s,border-color .15s,color .15s}
+.btn,.chip-btn,.sort-chip,.icon-btn,.media-btn,.action-btn,.tab,.kilo-chip{font:inherit;color:inherit;cursor:pointer;border:1px solid var(--line);background:var(--s1);transition:background .15s,border-color .15s,color .15s;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:36px;padding:0 14px;border-radius:8px;font-weight:500;min-width:0}
 .btn:hover,.chip-btn:hover,.icon-btn:hover{background:var(--s2);border-color:var(--mu)}
 .btn-primary{background:var(--ac);border-color:var(--ac);color:#fff}
@@ -35,7 +35,7 @@ kbd,.kbd{border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;
 .volume-mute.muted .icon-vol-mute,.volume-mute.is-muted .icon-vol-mute{display:block}
 
 #login{min-height:100vh;display:grid;place-items:center;padding:24px;position:relative}
-.login-theme{position:absolute;top:16px;right:16px}
+.login-theme{position:absolute;top:max(16px,env(safe-area-inset-top));right:max(16px,env(safe-area-inset-right))}
 .login-wrap{width:100%;max-width:360px;display:flex;flex-direction:column;gap:14px;text-align:center}
 .login-logo{width:52px;height:52px;margin:0 auto;border-radius:14px;display:grid;place-items:center;padding:4px;overflow:hidden;background:var(--ac-bg);color:var(--ac)}
 .login-logo img{width:100%;height:100%;object-fit:cover;border-radius:10px;display:block}
@@ -100,6 +100,7 @@ textarea{resize:vertical;min-height:110px}
   .volume-mute{width:44px;height:44px;max-width:44px}
   .volume-scale{padding-left:54px}
   .btn-block{height:44px}
+  .topbar{padding:0 16px}
 }
 .main-content{padding:24px 28px 40px;width:100%;max-width:1680px;margin:0 auto;min-width:0}
 #alertBanner{margin:0 0 16px}
@@ -254,11 +255,11 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border-radius:50%;bac
 .danger-check input:checked~.switch::after{left:18px;background:#fff}
 .danger-check:has(input:focus-visible){outline:2px solid var(--ac);outline-offset:2px}
 .chip-row{display:flex;flex-wrap:wrap;gap:6px}
-.chip-btn{border-radius:99px;padding:4px 12px;font-size:12px;font-family:var(--mono);white-space:nowrap}
+.chip-btn{border-radius:99px;padding:4px 12px;font-size:12px;font-family:var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;display:inline-block}
 .cmd-row{display:flex;gap:8px;min-width:0}
 .cmd-row select{width:auto}
 #kiloJobs{display:flex;flex-direction:column;gap:10px}
-.job-output{font-family:var(--mono);font-size:12px;background:#0a0d11;color:#d5dde6;border-radius:8px;padding:12px;max-height:320px;overflow:auto;white-space:pre-wrap;word-break:break-word}
+.job-output{font-family:var(--mono);font-size:12px;background:var(--s2);color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:12px;max-height:320px;overflow:auto;white-space:pre-wrap;word-break:break-word}
 
 .actions-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:12px}
 .action-btn{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:16px;border-radius:var(--r);text-align:left;position:relative;min-width:0}
@@ -331,9 +332,11 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border-radius:50%;bac
 }
 @media (prefers-reduced-motion:reduce){*,::before,::after{animation:none!important;transition:none!important}}
 
-.agent-seg{display:grid;grid-template-columns:1fr 1fr}
-.agent-seg .sort-chip{flex-direction:column;align-items:flex-start;gap:1px;min-height:58px;padding:9px 12px}
-.agent-seg .sort-chip small{font-size:10px}
+@media (min-width:721px){
+  .agent-seg{display:grid;grid-template-columns:1fr 1fr}
+  .agent-seg .sort-chip{flex-direction:column;align-items:flex-start;gap:1px;min-height:58px;padding:9px 12px}
+  .agent-seg .sort-chip small{font-size:10px}
+}
 
 .metric-cell{display:flex;align-items:center;gap:10px;min-width:130px}
 .metric-value{min-width:62px;font-variant-numeric:tabular-nums}
@@ -389,7 +392,7 @@ th[aria-sort="ascending"] .sort-ind,th[aria-sort="descending"] .sort-ind{color:v
 .core-row .mini-bar{flex:1;min-width:60px;max-width:200px}
 
 .screenshot-result{margin-top:1rem}
-.screenshot-img{max-width:100%;border:1px solid var(--line);border-radius:8px;display:block;margin:auto}
+.screenshot-img{max-width:100%;height:auto;object-fit:contain;border:1px solid var(--line);border-radius:8px;display:block;margin:auto}
 .modal-input{margin:0 0 8px}
 
 /* ===== Surfaces verreuses ===== */

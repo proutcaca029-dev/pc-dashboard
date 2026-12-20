@@ -1,5 +1,5 @@
 param(
-  [Parameter(Mandatory = $true)][ValidateSet('playpause', 'next', 'prev', 'volup', 'voldown', 'mute', 'get')][string]$Action
+  [Parameter(Mandatory = $true)][ValidateSet('playpause', 'pause', 'next', 'prev', 'volup', 'voldown', 'mute', 'get')][string]$Action
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -99,6 +99,15 @@ try {
       if ($pi.Controls.IsPlayEnabled) { $s.TryPlayAsync() | Out-Null }
       elseif ($pi.Controls.IsPauseEnabled) { $s.TryPauseAsync() | Out-Null }
       else { @{ ok=$false; error='no_control' } | ConvertTo-Json -Compress; exit 0 }
+      Start-Sleep -Milliseconds 700
+      Get-MediaData | ConvertTo-Json -Compress
+    }
+    'pause' {
+      $s = Get-Session
+      if (-not $s) { @{ ok=$false; error='no_session' } | ConvertTo-Json -Compress; exit 0 }
+      $pi = $s.GetPlaybackInfo()
+      if (-not $pi.Controls.IsPauseEnabled) { @{ ok=$false; error='no_control' } | ConvertTo-Json -Compress; exit 0 }
+      $s.TryPauseAsync() | Out-Null
       Start-Sleep -Milliseconds 700
       Get-MediaData | ConvertTo-Json -Compress
     }

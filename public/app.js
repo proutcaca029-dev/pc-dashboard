@@ -79,10 +79,11 @@ function fmtPct(v, digits) {
   return n.toFixed(digits == null ? 0 : digits).replace('.', ',') + ' %';
 }
 /* n'accepte que des data URI images sûres (pochette SMTC / capture locale) */
+const MAX_IMAGE_URI = 10 * 1024 * 1024; // 10 Mo : une capture d'ecran haute resolution peut depasser 2 Mo
 function safeImageSrc(v) {
   if (typeof v !== 'string') return null;
   if (!/^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/i.test(v)) return null;
-  if (v.length > 2000000) return null;
+  if (v.length > MAX_IMAGE_URI) return null;
   return v;
 }
 function toast(message, type) {
@@ -171,6 +172,11 @@ function stopRealtime() {
   stopMonitoringPoll();
   stopMediaPoll();
   setConnStatus('off', 'Déconnecté');
+  /* Vide l'aperçu capture : aucune image ne doit rester visible après verrouillage/déconnexion. */
+  const screenshotImg = $('#screenshotImg');
+  const screenshotResult = $('#screenshotResult');
+  if (screenshotImg) { screenshotImg.removeAttribute('src'); }
+  if (screenshotResult) screenshotResult.classList.add('hidden');
 }
 function handleAuthExpired(message) {
   const wasLoggedIn = state.token || state.lockedToken || !$('#app').classList.contains('hidden');
@@ -1112,7 +1118,6 @@ function renderVolume(data) {
   }
   if (typeof data.muted === 'boolean') {
     const muteBtn = $('#volumeMute');
-    muteBtn.textContent = data.muted ? 'Rétablir le son' : 'Couper le son';
     muteBtn.classList.toggle('active', data.muted);
     muteBtn.setAttribute('aria-label', data.muted ? 'Rétablir le son' : 'Couper le son');
     const volInfo = $('#mediaVolumeInfo');
