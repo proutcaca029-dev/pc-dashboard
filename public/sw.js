@@ -2,7 +2,7 @@
    Stratégie : réseau d'abord pour la page et les scripts (garanti à jour après
    une correction), cache uniquement en secours hors-ligne. Les API et le
    WebSocket ne sont jamais mis en cache. */
-const CACHE = 'pc-dashboard-v12';
+const CACHE = 'pc-dashboard-v13';
 const SHELL = ['/', '/index.html', '/style.css', '/app.js', '/theme-init.js', '/vendor/chart.umd.min.js', '/manifest.json', '/icon-192.png', '/icon-512.png', '/logo.png'];
 
 self.addEventListener('install', (event) => {
