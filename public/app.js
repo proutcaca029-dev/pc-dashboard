@@ -108,10 +108,12 @@ function confirmModal({ title, message, confirmLabel, danger }) {
   btn.textContent = confirmLabel || 'Confirmer';
   btn.classList.toggle('danger', !!danger);
   $('#modal').classList.remove('hidden');
+  document.body.style.overflow = 'hidden';
   return new Promise((resolve) => { modalResolve = resolve; });
 }
 function closeModal(value) {
   $('#modal').classList.add('hidden');
+  document.body.style.overflow = '';
   if (modalResolve) { modalResolve(value); modalResolve = null; }
 }
 $('#modalCancel').addEventListener('click', () => closeModal(false));
@@ -126,11 +128,13 @@ function askShellPin(message) {
   $('#pinModalInput').value = '';
   $('#pinModalError').classList.add('hidden');
   $('#pinModal').classList.remove('hidden');
+  document.body.style.overflow = 'hidden';
   return new Promise(resolve => { pinResolve = resolve; });
 }
 function closePinModal(value) {
   $('#pinModal').classList.add('hidden');
   $('#pinModalInput').value = '';
+  document.body.style.overflow = '';
   if (pinResolve) { pinResolve(value); pinResolve = null; }
 }
 $('#pinModalCancel').addEventListener('click', () => closePinModal(null));
@@ -450,8 +454,12 @@ function renderStats(s) {
       const pct = Math.max(0, Math.min(100, Number(v) || 0));
       const cls = pct >= 90 ? 'crit' : pct >= 75 ? 'warn' : '';
       return '<div class="core-row"><span class="mono">Cœur ' + (i + 1) + '</span><span class="metric-value">' + pct.toFixed(0).replace('.', ',') + '%</span>' +
-        '<div class="mini-bar' + (cls ? ' ' + cls : '') + '"><i style="width:' + pct + '%"></i></div></div>';
+        '<div class="mini-bar' + (cls ? ' ' + cls : '') + '"><i></i></div></div>';
     }).join('');
+    coreList.querySelectorAll('.mini-bar i').forEach((el, i) => {
+      const pct = Math.max(0, Math.min(100, Number(perCore[i]) || 0));
+      el.style.width = pct + '%';
+    });
   }
 
   /* La valeur principale de la RAM est le taux d'occupation ; le détail
@@ -638,10 +646,16 @@ function renderDisks(disks) {
     const pct = d.usePercent != null ? Number(d.usePercent) : (d.size ? (Number(d.used) / Number(d.size)) * 100 : null);
     return '<tr><td class="mono" title="' + esc(d.device) + '">' + esc(d.device) + '</td>' +
       '<td class="hide-sm">' + esc(d.type || d.fs || '—') + '</td>' +
-      '<td><span class="disk-bar"><i style="width:' + (Number.isFinite(pct) ? Math.max(0, Math.min(100, pct)) : 0) + '%"></i></span> ' +
+      '<td><span class="disk-bar"><i></i></span> ' +
       esc(fmtBytes(d.used)) + ' / ' + esc(fmtBytes(d.size)) + ' (' + esc(fmtPct(pct, 1)) + ')</td>' +
       '<td>' + esc(fmtBytes(d.free)) + '</td></tr>';
   }).join('');
+  $('#disksBody').querySelectorAll('.disk-bar i').forEach((el, i) => {
+    const d = disks[i];
+    const pct = d.usePercent != null ? Number(d.usePercent) : (d.size ? (Number(d.used) / Number(d.size)) * 100 : null);
+    const safe = Number.isFinite(pct) ? Math.max(0, Math.min(100, pct)) : 0;
+    el.style.width = safe + '%';
+  });
 }
 
 function renderStatic() {
@@ -891,8 +905,6 @@ function renderProcesses() {
   tbody.innerHTML = list.map(p => {
     const cpu = Number(p.cpu) || 0;
     const mem = Number(p.memBytes) || 0;
-    const cpuW = Math.max(0, Math.min(100, cpu));
-    const ramW = Math.max(0, Math.min(100, (mem / maxMem) * 100));
     const pids = esc((p.pids || [p.pid]).join(','));
     const actions = p.protected
       ? '<span class="badge badge-protected" title="Processus système critique : fermeture interdite">protégé</span>'
@@ -903,12 +915,21 @@ function renderProcesses() {
     return '<tr>' +
       '<td class="proc-name"><span class="proc-title" title="' + esc(p.name) + '">' + esc(p.name) + '</span></td>' +
       '<td><div class="metric-cell"><span class="metric-value">' + esc(fmtPct(cpu, 1)) + '</span>' +
-        '<span class="mini-bar"><i class="' + (cpu >= 90 ? 'crit' : cpu >= 75 ? 'warn' : '') + '" style="width:' + cpuW + '%"></i></span></div></td>' +
+        '<span class="mini-bar"><i class="' + (cpu >= 90 ? 'crit' : cpu >= 75 ? 'warn' : '') + '"></i></span></div></td>' +
       '<td><div class="metric-cell"><span class="metric-value">' + esc(fmtBytes(mem)) + '</span>' +
-        '<span class="mini-bar ram"><i style="width:' + ramW + '%"></i></span></div></td>' +
+        '<span class="mini-bar ram"><i></i></span></div></td>' +
       '<td class="hide-sm mono">' + esc(p.count) + '</td>' +
       '<td>' + actions + '</td></tr>';
   }).join('');
+  tbody.querySelectorAll('tr').forEach((row, i) => {
+    const p = list[i];
+    const cpu = Number(p.cpu) || 0;
+    const mem = Number(p.memBytes) || 0;
+    const cpuBar = row.querySelector('.mini-bar:not(.ram) i');
+    const ramBar = row.querySelector('.mini-bar.ram i');
+    if (cpuBar) cpuBar.style.width = Math.max(0, Math.min(100, cpu)) + '%';
+    if (ramBar) ramBar.style.width = Math.max(0, Math.min(100, (mem / maxMem) * 100)) + '%';
+  });
 }
 function syncSortUI() {
   $$('#procSort .sort-chip').forEach(c => c.classList.toggle('active', c.dataset.sort === state.procSort));
